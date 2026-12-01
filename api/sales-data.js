@@ -8,6 +8,7 @@ import {
   OWNER_ID_TO_NAME,
   REP_ANNUAL_QUOTA
 } from '../lib/auth.js';
+import { fetchRepGoals } from '../lib/rep-goals.js';
 
 const DS_PIPELINE = '23928898';
 
@@ -498,6 +499,19 @@ export default async function handler(req, res) {
   // person — logging an activity on their behalf, their rank against the team,
   // their personal to-do list — cannot, and says so rather than guessing.
   const isAllReps = ownerId === ALL_REPS;
+
+  // Early route: Drew's activity goals (new deals per week, open deals, Quote or later).
+  // One rep, or every rep when the whole team is selected.
+  if (new URL(req.url, `http://${req.headers.host || 'x'}`).searchParams.get('action') === 'rep_goals') {
+    try {
+      const ids = isAllReps ? ALL_REP_IDS() : [ownerId];
+      const report = await fetchRepGoals(hsToken, ids, OWNER_ID_TO_NAME);
+      res.setHeader('Cache-Control', 'private, max-age=120');
+      return res.status(200).json(report);
+    } catch (e) {
+      return res.status(502).json({ error: 'rep_goals_failed', detail: String(e.message || e) });
+    }
+  }
 
   // Early route: Today AI hero payload (rep health + confidence + rank + Claude todos)
   const urlObj = new URL(req.url, `http://${req.headers.host || 'x'}`);

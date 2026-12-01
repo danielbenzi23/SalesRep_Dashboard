@@ -842,6 +842,11 @@
 
     <!-- GOALS -->
     <div data-panel="goals" style="display:none">
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-title">Activity goals</div>
+        <div class="panel-sub" id="rg-sub">Per rep, DS Sales Team pipeline.</div>
+        <div id="rg-body" class="loading">Loading…</div>
+      </div>
       <div class="grid-2">
         <div class="panel">
           <div class="panel-title">Quarter quota</div>
@@ -1820,7 +1825,76 @@
   }
   window.selectStage = selectStage;
 
+
+  // ===== Rep activity goals (Drew): new deals per week, open deals, Quote or later =====
+  const RG_INTAKE = 'https://ds-sales-intake.vercel.app';
+  const rgEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rgYesNo = met => met
+    ? '<span style="display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:10px;background:#E1F5EE;color:#0F6E56">✓ Yes</span>'
+    : '<span style="display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:10px;background:#FCEBEB;color:#791F1F">✕ No</span>';
+  const rgDay = iso => new Date(iso + (iso.length === 10 ? 'T00:00:00Z' : '')).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  // Completed weeks as small Yes/No marks, oldest first.
+  const rgWeeks = weeks => weeks.map(w =>
+    `<span title="Week of ${rgDay(w.week_start)}: ${w.counted} counted of ${w.created} created" style="display:inline-block;min-width:26px;text-align:center;font-size:11px;font-weight:600;padding:2px 5px;margin-right:3px;border-radius:6px;background:${w.met ? '#E1F5EE' : '#FCEBEB'};color:${w.met ? '#0F6E56' : '#791F1F'}">${w.met ? '✓' : '✕'} ${w.counted}</span>`).join('');
+  const rgNote = rep => rep
+    ? `Week of ${rgDay(rep.week_start)} to ${rgDay(rep.week_end)}. A new deal counts only when it has a meeting or call logged on it in HubSpot.` +
+      (rep.activity_verified ? '' : ' HubSpot did not let the dashboard check for meetings and calls this time, so every new deal is counted.')
+    : '';
+
+  async function loadRepGoals() {
+    const body = document.getElementById('rg-body'), sub = document.getElementById('rg-sub');
+    if (!body) return;
+    body.innerHTML = '<div class="loading">Loading…</div>';
+    try {
+      const ownerId = salesData && salesData.rep && salesData.rep.ownerId;
+      const r = await fetch('/api/sales-data?action=rep_goals' + (ownerId ? `&ownerId=${encodeURIComponent(ownerId)}` : ''));
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || d.error || ('HTTP ' + r.status));
+      sub.textContent = 'Per rep, DS Sales Team pipeline. ' + rgNote(d);
+      body.innerHTML = d.reps.length === 1 ? rgCards(d.reps[0]) : rgTable(d.reps);
+    } catch (e) {
+      body.innerHTML = `<div style="color:#791F1F;font-size:12px">Could not load the activity goals: ${rgEsc(e.message)}</div>`;
+    }
+  }
+  function rgCards(rep) {
+    const w = rep.new_deals.this_week, target = rep.new_deals.target;
+    const pct = Math.min(100, Math.round((w.counted / target) * 100));
+    const card = inner => `<div style="border:0.5px solid rgba(0,0,0,0.08);border-radius:10px;padding:14px 16px;background:#fafafa">${inner}</div>`;
+    const label = t => `<div style="font-size:12px;color:#5F5E5A;margin-bottom:8px">${t}</div>`;
+    const big = t => `<div style="font-size:26px;font-weight:600;color:#2B2A27;line-height:1.1">${t}</div>`;
+    const dealRow = x => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 0;border-top:0.5px solid rgba(0,0,0,0.06)">
+        <span>${rgEsc(x.name)} <a href="${RG_INTAKE}/${rgEsc(x.id)}" target="_blank" rel="noopener" style="font-size:11px;color:#2D58A8;text-decoration:none;white-space:nowrap">Intake ↗</a></span>
+        <span style="white-space:nowrap;color:${x.backed === false ? '#791F1F' : '#5F5E5A'}">${x.backed === false ? '✕ no meeting or call' : (x.backed ? '✓ meeting or call logged' : 'not checked')}</span></div>`;
+    return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px">
+      ${card(label('New deals this week · goal ' + target) +
+        `<div style="display:flex;align-items:baseline;gap:8px">${big(w.counted + ' of ' + target)}${w.met ? rgYesNo(true) : ''}</div>
+         <div class="progress" style="margin:10px 0 8px"><div class="bar" style="width:${pct}%"></div></div>
+         ${w.created > w.counted ? `<div style="font-size:11px;color:#791F1F;margin-bottom:6px">${w.created - w.counted} more created without a meeting or call, not counted.</div>` : ''}
+         ${w.deals.map(dealRow).join('') || '<div style="font-size:12px;color:#888780">No deals created yet this week.</div>'}
+         <div style="font-size:11px;color:#5F5E5A;margin-top:10px">Previous 4 weeks: ${rgWeeks(rep.new_deals.previous_weeks)}</div>`)}
+      ${card(label('Open deals · goal ' + rep.open_deals.target + ' or more') +
+        `<div style="display:flex;align-items:center;gap:10px">${big(rep.open_deals.count)}${rgYesNo(rep.open_deals.met)}</div>
+         <div style="font-size:11px;color:#5F5E5A;margin-top:8px">${rep.open_deals.met ? 'At or above the goal.' : (rep.open_deals.target - rep.open_deals.count) + ' short of the goal.'} Deals parked on "Go to Green House" are not counted as open.</div>`)}
+      ${card(label('Deals at Quote stage or later · goal ' + rep.quote_or_later.target + ' or more') +
+        `<div style="display:flex;align-items:center;gap:10px">${big(rep.quote_or_later.count)}${rgYesNo(rep.quote_or_later.met)}</div>
+         <div style="font-size:11px;color:#5F5E5A;margin-top:8px">${rep.quote_or_later.met ? 'At or above the goal.' : (rep.quote_or_later.target - rep.quote_or_later.count) + ' short of the goal.'} Quote, Driving to Close and Contract.</div>`)}
+    </div>`;
+  }
+  function rgTable(reps) {
+    const g = reps[0];
+    return `<table><thead><tr><th>Rep</th>
+        <th>New deals this week (goal ${g.new_deals.target})</th><th>Previous 4 weeks</th>
+        <th>Open deals (goal ${g.open_deals.target}+)</th><th>Quote or later (goal ${g.quote_or_later.target}+)</th></tr></thead>
+      <tbody>${reps.map(rep => { const w = rep.new_deals.this_week; return `<tr>
+        <td>${rgEsc(rep.name)}</td>
+        <td>${w.counted} of ${rep.new_deals.target}${w.met ? ' ' + rgYesNo(true) : ''}${w.created > w.counted ? ` <span class="meta" style="color:#791F1F">+${w.created - w.counted} without a meeting or call</span>` : ''}</td>
+        <td>${rgWeeks(rep.new_deals.previous_weeks)}</td>
+        <td>${rgYesNo(rep.open_deals.met)} <span class="meta">${rep.open_deals.count}</span></td>
+        <td>${rgYesNo(rep.quote_or_later.met)} <span class="meta">${rep.quote_or_later.count}</span></td></tr>`; }).join('')}</tbody></table>`;
+  }
+
   function renderGoals() {
+    loadRepGoals();
     const d = salesData;
     const q = d.quarter;
     const pctQ = q.quota > 0 ? Math.min(100, Math.round((q.closed / q.quota) * 100)) : 0;
