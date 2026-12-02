@@ -115,8 +115,8 @@
           </select>
         </label>
         <div class="seg" data-ctl="type">
-          <button data-type="sales" class="on" title="Discovery, demo and follow-up calls">Sales calls</button>
-          <button data-type="all" title="Includes check-ins and other call types">All calls</button>
+          <button data-type="phone" title="Dialed phone calls logged in HubSpot. Counted, not scored">Phone calls</button>
+          <button data-type="sales" class="on" title="Sales meetings held on a call: discovery, demo and follow-up. Scored from the transcript">Meeting calls</button>
         </div>
         <button class="refresh-btn" data-ctl="refresh" style="padding:4px 10px;font-size:12px">Refresh</button>
       </div>
@@ -150,8 +150,51 @@
       return id || null;
     }
 
+    // Phone calls: dialed calls logged in HubSpot. Nothing is recorded, so
+    // there is no score here, only how many, how long and to what outcome.
+    function renderPhone() {
+      const ph = data.phone;
+      if (!ph) { body.innerHTML = '<div class="error">Could not load phone calls from HubSpot. Try Refresh.</div>'; return; }
+      const rid = focusRep();
+      if (state.scope === 'rep' && !rid) { body.innerHTML = '<div class="loading">Pick a rep in the selector above, or switch to Whole team.</div>'; return; }
+      const rep = rid ? (ph.reps.find(r => r.id === rid) || { id: rid, name: data.rep_names[rid] || 'This rep', calls: 0, connected: 0, minutes: 0 }) : null;
+      const focus = rep || ph.team;
+      const recent = rep ? ph.recent.filter(c => c.rep_id === rid) : ph.recent;
+      const top = ph.reps[0];
+      const avgMin = focus.calls ? Math.round(focus.minutes / focus.calls * 10) / 10 : 0;
+      const kpi = (label, value, sub) => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${sub}</div></div>`;
+      const max = Math.max(1, ...ph.reps.map(r => r.calls));
+      body.innerHTML = `
+        <div class="kpi-row">
+          ${kpi('Phone calls', focus.calls, (rep ? esc(rep.name) : 'whole team') + ' · logged in HubSpot')}
+          ${kpi('Connected', focus.connected, focus.calls ? Math.round(focus.connected / focus.calls * 100) + '% of calls reached the person' : 'no calls in this period')}
+          ${kpi('Talk time', focus.minutes + '<span style="font-size:13px;color:#888780"> min</span>', 'average ' + avgMin + ' min per call')}
+          ${rep ? kpi('Team total', ph.team.calls, 'phone calls by everyone, this period')
+                : kpi('Most calls', top && top.calls ? esc(top.name) : '–', top && top.calls ? top.calls + ' call' + (top.calls === 1 ? '' : 's') : 'nobody has logged a call')}
+        </div>
+        <div class="section panel">
+          <div class="panel-title"><span>Phone calls by rep</span><span class="hint">Phone calls are not recorded, so they are counted, not scored</span></div>
+          <table><thead><tr><th>Rep</th><th style="text-align:right">Calls</th><th></th><th style="text-align:right">Connected</th><th style="text-align:right">Talk time</th></tr></thead><tbody>
+          ${ph.reps.map(r => `<tr style="${r.id === rid ? 'background:#F1F6FD' : ''}">
+            <td>${esc(r.name)}</td><td style="text-align:right;font-weight:600">${r.calls}</td>
+            <td style="width:40%"><div style="height:8px;border-radius:4px;background:#2D58A8;width:${Math.round(r.calls / max * 100)}%;min-width:${r.calls ? 3 : 0}px"></div></td>
+            <td style="text-align:right">${r.connected}</td><td style="text-align:right">${r.minutes} min</td></tr>`).join('')}
+          </tbody></table>
+        </div>
+        <div class="section panel">
+          <div class="panel-title"><span>Recent phone calls</span><span class="hint">${recent.length} shown · newest first</span></div>
+          ${recent.length ? `<table><thead><tr><th>Date</th><th>Call</th><th>Rep</th><th>Direction</th><th>Outcome</th><th style="text-align:right">Length</th></tr></thead><tbody>
+          ${recent.map(c => `<tr><td style="white-space:nowrap">${fmtDate(c.date)}</td>
+            <td><a href="${esc(c.hubspot_url)}" target="_blank" rel="noopener" style="color:#2D58A8;text-decoration:none">${esc(c.title)}</a></td>
+            <td>${esc(c.rep)}</td><td>${esc(c.direction || '–')}</td><td>${esc(c.outcome || '–')}</td>
+            <td style="text-align:right;white-space:nowrap">${c.minutes ? c.minutes + ' min' : '–'}</td></tr>`).join('')}
+          </tbody></table>` : '<div class="loading">No phone calls logged in this period.</div>'}
+        </div>`;
+    }
+
     function render() {
       const d = data;
+      if (state.type === 'phone') return renderPhone();
       if (!d.team.calls) {
         body.innerHTML = `<div class="loading">No scored calls in this period yet (${d.totals.scored_in_hubspot} scored meetings in HubSpot overall). Calls are scored automatically after each Zoom transcript lands in Confluence.</div>`;
         return;
@@ -166,11 +209,9 @@
       const reps = rep ? [rep] : d.reps;
       const recent = rep ? d.recent.filter(c => c.rep_id === rid) : d.recent;
 
-      const phone = d.phone_calls ? (rid ? (d.phone_calls.by_rep[rid] || 0) : d.phone_calls.total) : null;
       body.innerHTML = `
-        <div class="kpi-row" style="grid-template-columns:repeat(5,1fr)">
-          <div class="kpi"><div class="kpi-label">Phone calls</div><div class="kpi-value">${phone === null ? '—' : phone}</div><div class="kpi-sub">${rep ? esc(rep.name) : 'whole team'} · dialed calls logged in HubSpot · not scored</div></div>
-          <div class="kpi"><div class="kpi-label">${state.type === 'sales' ? 'Sales meetings scored' : 'Calls scored'}</div><div class="kpi-value">${focus.calls}</div><div class="kpi-sub">${rep ? esc(rep.name) : d.reps.length + ' reps'} · ${state.type === 'sales' ? 'discovery, demo, follow-up' : 'all call types'}</div></div>
+        <div class="kpi-row">
+          <div class="kpi"><div class="kpi-label">Meeting calls scored</div><div class="kpi-value">${focus.calls}</div><div class="kpi-sub">${rep ? esc(rep.name) : d.reps.length + ' reps'} · ${state.type === 'sales' ? 'discovery, demo, follow-up' : 'all call types'}</div></div>
           <div class="kpi"><div class="kpi-label">${rep ? 'Score' : 'Team score'}</div><div class="kpi-value">${fmt(focus.overall)}<span style="font-size:13px;color:#888780"> /100</span></div><div class="kpi-sub">BANT ${fmt(focus.bant)} · Next step ${fmt(focus.next_step)} · Intake ${fmt(focus.intake)}${rep ? ' · team ' + fmt(d.team.overall) : ''}</div></div>
           <div class="kpi"><div class="kpi-label">Next meeting booked on the call</div><div class="kpi-value">${fmt(focus.booked_on_call_rate)}%</div><div class="kpi-sub">${focus.outcomes.attempted_on_call || 0} attempted · ${focus.outcomes.deferred_to_email || 0} deferred to email</div></div>
           ${rep

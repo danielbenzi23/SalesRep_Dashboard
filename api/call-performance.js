@@ -89,26 +89,71 @@ async function countTeamMeetings(token, sinceMs) {
 }
 
 // Phone calls logged in HubSpot (the call object, not a scheduled meeting).
-// They are not recorded or scored, so they are a count next to the scored
-// sales meetings, per rep. Cody is included here: this is a count of work
+// They are not recorded or scored, so the phone view is counts, talk time and
+// the list of calls, per rep. Cody is included here: this is a count of work
 // done, not an average he could skew.
 const PHONE_REPS = Object.keys(OWNER_ID_TO_NAME);
-async function countPhoneCalls(token, sinceMs) {
+// HubSpot's built-in call outcomes are stored as ids.
+const CALL_OUTCOMES = {
+  'f240bbac-87c9-4f6e-bf70-924b57d47db7': 'Connected',
+  '9d9162e7-6cf3-4944-bf63-4dff82258764': 'Busy',
+  'a4c4c377-d246-4b32-a13b-75a56a4cd0ff': 'Left live message',
+  'b2cf5968-551e-4856-9783-52b3da59a7d0': 'Left voicemail',
+  '73a0d17f-1163-4015-bdd5-ec830791da20': 'No answer',
+  '17b47fee-58de-441e-a44c-c6300d46f273': 'Wrong number'
+};
+async function fetchPhoneCalls(token, sinceMs) {
   try {
-    const by_rep = {};
-    await Promise.all(PHONE_REPS.map(async id => {
-      const filters = [{ propertyName: 'hubspot_owner_id', operator: 'EQ', value: id }];
-      if (sinceMs) filters.push({ propertyName: 'hs_timestamp', operator: 'GTE', value: String(sinceMs) });
+    const filters = [{ propertyName: 'hubspot_owner_id', operator: 'IN', values: PHONE_REPS }];
+    if (sinceMs) filters.push({ propertyName: 'hs_timestamp', operator: 'GTE', value: String(sinceMs) });
+    const all = [];
+    let after;
+    for (let page = 0; page < 20; page++) {
+      const body = { filterGroups: [{ filters }], limit: 100,
+        properties: ['hs_call_title', 'hs_call_direction', 'hs_call_duration', 'hs_call_disposition', 'hs_timestamp', 'hubspot_owner_id'],
+        sorts: [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }] };
+      if (after) body.after = after;
       const r = await fetch('https://api.hubapi.com/crm/v3/objects/calls/search', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filterGroups: [{ filters }], properties: [], limit: 1 })
+        body: JSON.stringify(body)
       });
       if (!r.ok) throw new Error('calls ' + r.status);
-      by_rep[id] = (await r.json()).total || 0;
-    }));
-    return { total: Object.values(by_rep).reduce((a, b) => a + b, 0), by_rep };
-  } catch { return null; }   // a missing count must not break the page
+      const j = await r.json();
+      for (const it of (j.results || [])) all.push({ id: it.id, ...it.properties });
+      if (!j.paging?.next?.after) break;
+      after = j.paging.next.after;
+    }
+    return summarizePhoneCalls(all);
+  } catch (e) {
+    console.error('[call-performance] phone calls:', e.message);
+    return null;   // the meeting view must still load
+  }
+}
+
+export function summarizePhoneCalls(all) {
+  const minutes = c => (Number(c.hs_call_duration) || 0) / 60000;
+  const outcome = c => CALL_OUTCOMES[c.hs_call_disposition] || '';
+  const sum = list => ({
+    calls: list.length,
+    connected: list.filter(c => outcome(c) === 'Connected').length,
+    minutes: Math.round(list.reduce((s, c) => s + minutes(c), 0))
+  });
+  const reps = PHONE_REPS
+    .map(id => ({ id, name: OWNER_ID_TO_NAME[id] || id, ...sum(all.filter(c => String(c.hubspot_owner_id) === id)) }))
+    .sort((x, y) => y.calls - x.calls);
+  const recent = all.slice(0, 100).map(c => ({
+    id: c.id,
+    title: c.hs_call_title || 'Phone call',
+    date: c.hs_timestamp,
+    rep_id: String(c.hubspot_owner_id || ''),
+    rep: OWNER_ID_TO_NAME[c.hubspot_owner_id] || '',
+    direction: c.hs_call_direction === 'INBOUND' ? 'Inbound' : c.hs_call_direction === 'OUTBOUND' ? 'Outbound' : '',
+    minutes: Math.round(minutes(c) * 10) / 10,
+    outcome: outcome(c),
+    hubspot_url: `https://app.hubspot.com/contacts/2675906/record/0-48/${c.id}`
+  }));
+  return { team: sum(all), reps, recent };
 }
 
 async function fetchScoredMeetings(token, sinceMs) {
@@ -194,7 +239,7 @@ export default async function handler(req, res) {
     try { all = await fetchScoredMeetings(hsToken, sinceMs); }
     catch (e) { return res.status(502).json({ error: 'hubspot_failed', detail: e.message }); }
     meetingsHeld = await countTeamMeetings(hsToken, sinceMs);
-    const phoneCalls = await countPhoneCalls(hsToken, sinceMs);
+    const phoneCalls = await fetchPhoneCalls(hsToken, sinceMs);
 
     // Attribute each call to the rep who led it (call_rep_owner_id, falling back
     // to the meeting owner) and keep only the DS sales team.
@@ -276,7 +321,7 @@ export default async function handler(req, res) {
       trend,
       recent,
       view_counts: viewCounts,
-      phone_calls: phoneCalls,
+      phone: phoneCalls,
       totals: { scored_in_hubspot: all.length, shown: calls.length,
                 team_scored: teamRecords.length, meetings_held: meetingsHeld }
     });
