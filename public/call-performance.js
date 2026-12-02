@@ -166,9 +166,11 @@
       const reps = rep ? [rep] : d.reps;
       const recent = rep ? d.recent.filter(c => c.rep_id === rid) : d.recent;
 
+      const phone = d.phone_calls ? (rid ? (d.phone_calls.by_rep[rid] || 0) : d.phone_calls.total) : null;
       body.innerHTML = `
-        <div class="kpi-row">
-          <div class="kpi"><div class="kpi-label">Calls scored</div><div class="kpi-value">${focus.calls}</div><div class="kpi-sub">${rep ? esc(rep.name) : d.reps.length + ' reps'} · ${state.type === 'sales' ? 'discovery, demo, follow-up' : 'all call types'}</div></div>
+        <div class="kpi-row" style="grid-template-columns:repeat(5,1fr)">
+          <div class="kpi"><div class="kpi-label">Phone calls</div><div class="kpi-value">${phone === null ? '—' : phone}</div><div class="kpi-sub">${rep ? esc(rep.name) : 'whole team'} · dialed calls logged in HubSpot · not scored</div></div>
+          <div class="kpi"><div class="kpi-label">${state.type === 'sales' ? 'Sales meetings scored' : 'Calls scored'}</div><div class="kpi-value">${focus.calls}</div><div class="kpi-sub">${rep ? esc(rep.name) : d.reps.length + ' reps'} · ${state.type === 'sales' ? 'discovery, demo, follow-up' : 'all call types'}</div></div>
           <div class="kpi"><div class="kpi-label">${rep ? 'Score' : 'Team score'}</div><div class="kpi-value">${fmt(focus.overall)}<span style="font-size:13px;color:#888780"> /100</span></div><div class="kpi-sub">BANT ${fmt(focus.bant)} · Next step ${fmt(focus.next_step)} · Intake ${fmt(focus.intake)}${rep ? ' · team ' + fmt(d.team.overall) : ''}</div></div>
           <div class="kpi"><div class="kpi-label">Next meeting booked on the call</div><div class="kpi-value">${fmt(focus.booked_on_call_rate)}%</div><div class="kpi-sub">${focus.outcomes.attempted_on_call || 0} attempted · ${focus.outcomes.deferred_to_email || 0} deferred to email</div></div>
           ${rep

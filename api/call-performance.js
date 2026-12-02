@@ -88,6 +88,29 @@ async function countTeamMeetings(token, sinceMs) {
   } catch { return null; }   // a missing denominator must not break the page
 }
 
+// Phone calls logged in HubSpot (the call object, not a scheduled meeting).
+// They are not recorded or scored, so they are a count next to the scored
+// sales meetings, per rep. Cody is included here: this is a count of work
+// done, not an average he could skew.
+const PHONE_REPS = Object.keys(OWNER_ID_TO_NAME);
+async function countPhoneCalls(token, sinceMs) {
+  try {
+    const by_rep = {};
+    await Promise.all(PHONE_REPS.map(async id => {
+      const filters = [{ propertyName: 'hubspot_owner_id', operator: 'EQ', value: id }];
+      if (sinceMs) filters.push({ propertyName: 'hs_timestamp', operator: 'GTE', value: String(sinceMs) });
+      const r = await fetch('https://api.hubapi.com/crm/v3/objects/calls/search', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filterGroups: [{ filters }], properties: [], limit: 1 })
+      });
+      if (!r.ok) throw new Error('calls ' + r.status);
+      by_rep[id] = (await r.json()).total || 0;
+    }));
+    return { total: Object.values(by_rep).reduce((a, b) => a + b, 0), by_rep };
+  } catch { return null; }   // a missing count must not break the page
+}
+
 async function fetchScoredMeetings(token, sinceMs) {
   const filters = [{ propertyName: 'call_scored_at', operator: 'HAS_PROPERTY' }];
   if (sinceMs) filters.push({ propertyName: 'hs_meeting_start_time', operator: 'GTE', value: String(sinceMs) });
@@ -171,6 +194,7 @@ export default async function handler(req, res) {
     try { all = await fetchScoredMeetings(hsToken, sinceMs); }
     catch (e) { return res.status(502).json({ error: 'hubspot_failed', detail: e.message }); }
     meetingsHeld = await countTeamMeetings(hsToken, sinceMs);
+    const phoneCalls = await countPhoneCalls(hsToken, sinceMs);
 
     // Attribute each call to the rep who led it (call_rep_owner_id, falling back
     // to the meeting owner) and keep only the DS sales team.
@@ -252,6 +276,7 @@ export default async function handler(req, res) {
       trend,
       recent,
       view_counts: viewCounts,
+      phone_calls: phoneCalls,
       totals: { scored_in_hubspot: all.length, shown: calls.length,
                 team_scored: teamRecords.length, meetings_held: meetingsHeld }
     });

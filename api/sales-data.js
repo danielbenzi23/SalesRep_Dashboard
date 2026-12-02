@@ -9,6 +9,8 @@ import {
   REP_ANNUAL_QUOTA
 } from '../lib/auth.js';
 import { fetchRepGoals } from '../lib/rep-goals.js';
+import { clientMeetingIds } from '../lib/client-meetings.js';
+import { fetchTeamOverview } from '../lib/team-overview.js';
 
 const DS_PIPELINE = '23928898';
 
@@ -107,6 +109,9 @@ const STAGE_NAMES = {
   '56188260': 'Closed won', '70398793': 'Go to Green House', '56188261': 'Closed lost'
 };
 const WON_STAGE_IDS = ['56188260'];
+// Emails the rep sent. HubSpot also logs the replies that land in their inbox
+// as emails, and those were more than half of the raw count.
+const SENT_ONLY = [{ propertyName: 'hs_email_direction', operator: 'EQ', value: 'EMAIL' }];
 const LOST_STAGE_IDS = ['56188261'];
 const STALE_DAYS = 14;            // deal hasn't been touched in N days
 const HOT_PROB_THRESHOLD = 0.85;  // Contract stage
@@ -480,6 +485,19 @@ export default async function handler(req, res) {
   const m = cookies.match(/(?:^|;\s*)auth=([^;]+)/);
   const user = m ? await verifyAuthCookie(m[1], token) : null;
   if (!user) return res.status(401).json({ error: 'Not authenticated' });
+
+  // Team overview: one row per rep plus a total. Open to every signed-in
+  // user, reps included, so each rep sees where they stand next to the team.
+  if (new URL(req.url, `http://${req.headers.host || 'x'}`).searchParams.get('action') === 'team_overview') {
+    try {
+      const report = await fetchTeamOverview(hsToken, ALL_REP_IDS(), OWNER_ID_TO_NAME, STAGE_PROBABILITY);
+      report.viewer_owner_id = EMAIL_TO_OWNER_ID[user.email] || null;
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.status(200).json(report);
+    } catch (e) {
+      return res.status(502).json({ error: 'team_overview_failed', detail: String(e.message || e) });
+    }
+  }
 
   // Resolve owner
   let ownerId;
@@ -1240,11 +1258,12 @@ export default async function handler(req, res) {
   const pipelineFilter = { propertyName: 'pipeline', operator: 'EQ', value: DS_PIPELINE };
 
   // Helper: count of an engagement object in a date window
-  const countEng = async (obj, dateProp, fromISO, toISO) =>
+  const countEng = async (obj, dateProp, fromISO, toISO, extra = []) =>
     (await hsSearch(hsToken, obj, {
       filterGroups: [{ filters: [
         ownerFilter,
-        { propertyName: dateProp, operator: 'BETWEEN', value: fromISO, highValue: toISO }
+        { propertyName: dateProp, operator: 'BETWEEN', value: fromISO, highValue: toISO },
+        ...extra
       ]}],
       limit: 1, properties: []
     })).total || 0;
@@ -1255,24 +1274,24 @@ export default async function handler(req, res) {
     wonYtdResp,
     wonQuarterResp,
     tasksDueTodayResp,
-    meetingsThisWeekResp,
+    meetingsThisWeekRaw,
     recentWonResp,
     recentLostResp,
     lostYtdResp,
     // Activity counts (rolling 7d)
     callsWeek,
     emailsWeek,
-    meetingsWeek,
+    _meetingsWeekUnused,
     tasksWeek,
     // Activity counts (rolling 30d)
     calls30d,
     emails30d,
-    meetings30d,
+    monthMeetingsRaw,
     tasks30d,
     // Recent activity feed (top 10 of each type)
     recentCallsResp,
     recentEmailsResp,
-    recentMeetingsResp,
+    _recentMeetingsUnused,
     recentTasksResp,
     // Full email engagement (30d) for metrics
     allEmailsResp
@@ -1336,28 +1355,31 @@ export default async function handler(req, res) {
 
     // ---- Activity counts (last 7 days) ----
     countEng('calls',    'hs_timestamp',           sevenDaysAgo.toISOString(), now.toISOString()),
-    countEng('emails',   'hs_timestamp',           sevenDaysAgo.toISOString(), now.toISOString()),
-    countEng('meetings', 'hs_meeting_start_time',  sevenDaysAgo.toISOString(), now.toISOString()),
+    countEng('emails',   'hs_timestamp',           sevenDaysAgo.toISOString(), now.toISOString(), SENT_ONLY),
+    Promise.resolve(0),   // meetings this week: derived from the 30-day list below
     countEng('tasks',    'hs_timestamp',           sevenDaysAgo.toISOString(), now.toISOString()),
 
     // ---- Activity counts (last 30 days) ----
     countEng('calls',    'hs_timestamp',           thirtyDaysAgo.toISOString(), now.toISOString()),
-    countEng('emails',   'hs_timestamp',           thirtyDaysAgo.toISOString(), now.toISOString()),
-    countEng('meetings', 'hs_meeting_start_time',  thirtyDaysAgo.toISOString(), now.toISOString()),
+    countEng('emails',   'hs_timestamp',           thirtyDaysAgo.toISOString(), now.toISOString(), SENT_ONLY),
+    // Every meeting held in the last 30 days. Fetched, not just counted, so
+    // personal calendar entries and internal chats can be taken out below.
+    fetchAll(hsToken, 'meetings', [ownerFilter,
+      { propertyName: 'hs_meeting_start_time', operator: 'BETWEEN', value: thirtyDaysAgo.toISOString(), highValue: now.toISOString() }],
+      ['hs_meeting_title', 'hs_meeting_outcome', 'hs_meeting_start_time', 'hubspot_owner_id'],
+      [{ propertyName: 'hs_meeting_start_time', direction: 'DESCENDING' }], 10),
     countEng('tasks',    'hs_timestamp',           thirtyDaysAgo.toISOString(), now.toISOString()),
 
     // ---- Recent activity feed (last 10 of each type) ----
     fetchAll(hsToken, 'calls',    [ownerFilter, { propertyName: 'hs_timestamp', operator: 'GTE', value: thirtyDaysAgo.toISOString() }],
-      ['hs_call_title', 'hs_call_body', 'hs_call_direction', 'hs_call_duration', 'hs_timestamp'],
+      ['hs_call_title', 'hs_call_body', 'hs_call_direction', 'hs_call_duration', 'hs_timestamp', 'hubspot_owner_id'],
       [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }], 1),
     fetchAll(hsToken, 'emails',   [ownerFilter, { propertyName: 'hs_timestamp', operator: 'GTE', value: thirtyDaysAgo.toISOString() }],
-      ['hs_email_subject', 'hs_email_direction', 'hs_email_status', 'hs_timestamp'],
+      ['hs_email_subject', 'hs_email_direction', 'hs_email_status', 'hs_timestamp', 'hubspot_owner_id'],
       [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }], 1),
-    fetchAll(hsToken, 'meetings', [ownerFilter, { propertyName: 'hs_meeting_start_time', operator: 'GTE', value: thirtyDaysAgo.toISOString() }],
-      ['hs_meeting_title', 'hs_meeting_outcome', 'hs_meeting_start_time'],
-      [{ propertyName: 'hs_meeting_start_time', direction: 'DESCENDING' }], 1),
+    Promise.resolve([]),   // meetings for the feed come from the 30-day list above
     fetchAll(hsToken, 'tasks',    [ownerFilter, { propertyName: 'hs_timestamp', operator: 'GTE', value: thirtyDaysAgo.toISOString() }],
-      ['hs_task_subject', 'hs_task_status', 'hs_task_type', 'hs_timestamp'],
+      ['hs_task_subject', 'hs_task_status', 'hs_task_type', 'hs_timestamp', 'hubspot_owner_id'],
       [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }], 1),
 
     // ---- Full email engagement (30d) for open / click / reply / bounce metrics ----
@@ -1369,6 +1391,18 @@ export default async function handler(req, res) {
         'hs_email_thread_id', 'hs_timestamp'],
       [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }], 10)
   ]);
+
+  // Meetings: keep only the ones with a client (see lib/client-meetings.js).
+  // If HubSpot refuses the lookup, every meeting is counted and the page says so.
+  const clientIds = await clientMeetingIds(hsToken,
+    [...monthMeetingsRaw, ...meetingsThisWeekRaw].map(x => x.id));
+  const isClientMeeting = x => !clientIds || clientIds.has(String(x.id));
+  const monthClientMeetings = monthMeetingsRaw.filter(isClientMeeting);
+  const meetings30d = monthClientMeetings.length;
+  const meetingsWeek = monthClientMeetings.filter(x =>
+    new Date(x.properties.hs_meeting_start_time || 0) >= sevenDaysAgo).length;
+  const recentMeetingsResp = monthClientMeetings.slice(0, 20);
+  const meetingsThisWeekResp = meetingsThisWeekRaw.filter(isClientMeeting);
 
   // ---- Compute Today tab ----
   const openDeals = openDealsResp.map(d => d.properties);
@@ -1560,6 +1594,7 @@ export default async function handler(req, res) {
   for (const c of recentCallsResp) {
     feed.push({
       type: 'call',
+      rep: OWNER_ID_TO_NAME[c.properties.hubspot_owner_id] || null,
       subject: c.properties.hs_call_title || '(no title)',
       direction: c.properties.hs_call_direction || null,
       duration_sec: c.properties.hs_call_duration ? Math.round(+c.properties.hs_call_duration / 1000) : null,
@@ -1569,6 +1604,7 @@ export default async function handler(req, res) {
   for (const e of recentEmailsResp) {
     feed.push({
       type: 'email',
+      rep: OWNER_ID_TO_NAME[e.properties.hubspot_owner_id] || null,
       subject: e.properties.hs_email_subject || '(no subject)',
       direction: e.properties.hs_email_direction || null,
       status: e.properties.hs_email_status || null,
@@ -1578,6 +1614,7 @@ export default async function handler(req, res) {
   for (const m2 of recentMeetingsResp) {
     feed.push({
       type: 'meeting',
+      rep: OWNER_ID_TO_NAME[m2.properties.hubspot_owner_id] || null,
       subject: m2.properties.hs_meeting_title || '(no title)',
       outcome: m2.properties.hs_meeting_outcome || null,
       when: m2.properties.hs_meeting_start_time || null
@@ -1586,6 +1623,7 @@ export default async function handler(req, res) {
   for (const t of recentTasksResp) {
     feed.push({
       type: 'task',
+      rep: OWNER_ID_TO_NAME[t.properties.hubspot_owner_id] || null,
       subject: t.properties.hs_task_subject || '(no subject)',
       status: t.properties.hs_task_status || null,
       task_type: t.properties.hs_task_type || null,
@@ -1669,6 +1707,7 @@ export default async function handler(req, res) {
       week:  { calls: callsWeek,  emails: emailsWeek,  meetings: meetingsWeek,  tasks: tasksWeek  },
       month: { calls: calls30d,   emails: emails30d,   meetings: meetings30d,   tasks: tasks30d   },
       email_performance: emailPerformance,
+      meetings_verified: clientIds instanceof Set,
       recent_feed: recentActivityFeed
     },
     pipeline: { funnel, open_deals: openDealsTable, metrics: pipelineMetrics,

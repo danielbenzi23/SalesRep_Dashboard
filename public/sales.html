@@ -261,6 +261,11 @@
 
     <!-- TODAY -->
     <div data-panel="today">
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-title">Team overview</div>
+        <div class="panel-sub" id="tov-sub-today">Loading the team…</div>
+        <div id="tov-today" style="overflow-x:auto"></div>
+      </div>
       <!-- Camada 1/2 hero: Rep Health + Personal Forecast Confidence + Team Rank -->
       <div class="hero-grid">
         <div class="hero-score" id="rep-hero-health">
@@ -335,7 +340,7 @@
       <div style="margin-top: 14px;">
         <div class="panel">
           <div class="panel-title">📞 Activity this week</div>
-          <div class="panel-sub">Last 7 days · calls, emails, meetings, tasks logged</div>
+          <div class="panel-sub">Last 7 days · calls, emails sent, client meetings, tasks</div>
           <div id="activity-week" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"></div>
         </div>
       </div>
@@ -423,11 +428,18 @@
 
     <!-- MY ACTIVITY -->
     <div data-panel="activity" style="display:none">
+      <div id="act-scope" style="font-size:12px;color:#5F5E5A;margin:0 0 10px 2px"></div>
       <div class="stat-grid">
         <div class="stat"><div class="lbl">Calls (30d)</div><div class="val" id="act-calls">—</div></div>
-        <div class="stat"><div class="lbl">Emails (30d)</div><div class="val" id="act-emails">—</div></div>
-        <div class="stat"><div class="lbl">Meetings (30d)</div><div class="val" id="act-meetings">—</div></div>
+        <div class="stat"><div class="lbl">Emails sent (30d)</div><div class="val" id="act-emails">—</div></div>
+        <div class="stat"><div class="lbl">Client meetings (30d)</div><div class="val" id="act-meetings">—</div></div>
         <div class="stat"><div class="lbl">Tasks (30d)</div><div class="val" id="act-tasks">—</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-title">Activity by rep</div>
+        <div class="panel-sub" id="tov-sub-activity">Loading the team…</div>
+        <div id="tov-activity" style="overflow-x:auto"></div>
       </div>
 
       <div class="panel" style="margin-bottom:14px">
@@ -438,7 +450,7 @@
 
       <div class="panel">
         <div class="panel-title">Recent activity feed</div>
-        <div class="panel-sub">Last 20 calls / emails / meetings / tasks logged in HubSpot · newest first</div>
+        <div class="panel-sub">Last 20 calls, emails, client meetings and tasks logged in HubSpot, newest first, with the rep who logged each</div>
         <div id="activity-feed" class="loading">Loading…</div>
       </div>
     </div>
@@ -2028,8 +2040,8 @@
     const w = salesData.activity?.week || {};
     const tiles = [
       { lbl: 'Calls',    val: w.calls    ?? 0, icon: '📞' },
-      { lbl: 'Emails',   val: w.emails   ?? 0, icon: '✉' },
-      { lbl: 'Meetings', val: w.meetings ?? 0, icon: '🎙' },
+      { lbl: 'Emails sent',     val: w.emails   ?? 0, icon: '✉' },
+      { lbl: 'Client meetings', val: w.meetings ?? 0, icon: '🎙' },
       { lbl: 'Tasks',    val: w.tasks    ?? 0, icon: '✓' }
     ];
     document.getElementById('activity-week').innerHTML = tiles.map(t => `
@@ -2085,7 +2097,7 @@
         <span>
           <span style="color:${s.color};margin-right:6px">${s.icon}</span>
           <span style="font-weight:500">${escapeHtml(f.subject)}</span>
-          <span class="meta" style="margin-left:6px">${f.type}${extra}</span>
+          <span class="meta" style="margin-left:6px">${f.type}${f.rep ? ' · ' + escapeHtml(f.rep) : ''}${extra}</span>
         </span>
         <span class="meta">${ago(f.when)}</span>
       </div>`;
@@ -2307,8 +2319,124 @@
     }
   }
 
+
+  // ===== Team overview: one row per rep, total at the bottom =====
+  // Shown first on Today, and again (activity columns only) on the activity
+  // tab. Every signed-in user sees the whole team. Click a number to open the
+  // tab behind it; admins and managers also switch to that rep.
+  const TOV_GROUPS = [
+    { label: 'Activity, last 30 days', cols: [
+      { k: 'calls', label: 'Calls', tab: 'activity' },
+      { k: 'emails_sent', label: 'Emails sent', tab: 'activity' },
+      { k: 'client_meetings', label: 'Client meetings', tab: 'activity' } ] },
+    { label: 'Goals', cols: [
+      { k: 'new_deals_week', label: 'New deals this week', tab: 'goals', met: 'new_deals_met', target: t => t.newDealsPerWeek },
+      { k: 'open_deals', label: 'Open deals', tab: 'goals', met: 'open_deals_met', target: t => t.openDealsMin },
+      { k: 'quote_or_later', label: 'Quote or later', tab: 'goals', met: 'quote_or_later_met', target: t => t.quoteOrLaterMin } ] },
+    { label: 'Pipeline', cols: [
+      { k: 'pipeline', label: 'Open pipeline', tab: 'pipeline', money: true },
+      { k: 'weighted', label: 'Weighted', tab: 'pipeline', money: true },
+      { k: 'won_ytd', label: 'Won this year', tab: 'recent', money: true, sub: r => r.won_ytd_count + (r.won_ytd_count === 1 ? ' deal' : ' deals') } ] }
+  ];
+  let teamOverview = null;
+  const tovMoney = v => !v ? '$0' : v >= 1e6 ? '$' + (v / 1e6).toFixed(v >= 1e7 ? 1 : 2) + 'M' : '$' + Math.round(v / 1000) + 'k';
+  const tovMark = met => met
+    ? '<span style="font-size:11px;font-weight:600;color:#0F6E56;white-space:nowrap">✓ Yes</span>'
+    : '<span style="font-size:11px;font-weight:600;color:#791F1F;white-space:nowrap">✕ No</span>';
+
+  function tovTable(d, groups) {
+    const cols = groups.flatMap(g => g.cols);
+    const best = {};
+    for (const c of cols) best[c.k] = Math.max(0, ...d.reps.map(r => r[c.k] || 0));
+    const cell = (r, c, isTotal) => {
+      const v = r[c.k];
+      if (v == null) return '<td style="text-align:right;color:#888780">—</td>';
+      const lead = !isTotal && v > 0 && v === best[c.k];
+      const num = c.money ? tovMoney(v) : Number(v).toLocaleString('en-US');
+      const mark = !isTotal && c.met && r[c.met] != null ? ' ' + tovMark(r[c.met]) : '';
+      const sub = c.sub ? `<div style="font-size:11px;color:#888780;font-weight:400">${c.sub(r)}</div>` : '';
+      return `<td data-tov-tab="${c.tab}" data-tov-rep="${isTotal ? '__all__' : r.owner_id}" title="Open ${c.tab === 'recent' ? 'recent deals' : c.tab}"
+        style="text-align:right;cursor:pointer;font-variant-numeric:tabular-nums;white-space:nowrap;${isTotal ? 'font-weight:600;' : ''}">
+        <span style="${lead ? 'font-weight:700;color:#2D58A8' : ''}">${num}</span>${mark}${sub}</td>`;
+    };
+    const head1 = '<th></th>' + groups.map(g =>
+      `<th colspan="${g.cols.length}" style="text-align:center;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:#888780;border-left:0.5px solid rgba(0,0,0,0.08)">${g.label}</th>`).join('');
+    const head2 = '<th>Rep</th>' + cols.map(c => {
+      const t = c.target && d.targets ? `<div style="font-size:10px;color:#888780;font-weight:400">goal ${c.target(d.targets)}${c.k === 'new_deals_week' ? '' : '+'}</div>` : '';
+      return `<th style="text-align:right">${c.label}${t}</th>`;
+    }).join('');
+    const rows = d.reps.map(r => {
+      const me = d.viewer_owner_id && r.owner_id === d.viewer_owner_id;
+      return `<tr style="${me ? 'background:#F1F6FD' : ''}"><td style="white-space:nowrap;font-weight:500">${rgEsc(r.name)}${me ? ' <span style="font-size:11px;color:#2D58A8;font-weight:400">you</span>' : ''}</td>${cols.map(c => cell(r, c, false)).join('')}</tr>`;
+    }).join('');
+    const total = `<tr style="border-top:1.5px solid rgba(0,0,0,0.25)"><td style="font-weight:600">Team total</td>${cols.map(c => cell(d.total, c, true)).join('')}</tr>`;
+    return `<table><thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${rows}${total}</tbody></table>`;
+  }
+
+  function renderTeamOverview() {
+    const d = teamOverview;
+    if (!d) return;
+    const when = new Date(d.as_of).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const meet = d.meetings_verified
+      ? 'Meetings are client meetings only: internal chats and personal calendar entries are left out.'
+      : 'HubSpot would not say who attended, so every meeting is counted this time.';
+    const week = d.week_start ? ` Goals are for the week of ${rgDay(d.week_start)}.` : '';
+    const sub = `${meet}${week} Blue marks the leader in each column. Click a number to open the detail. Updated ${when}.`;
+    const act = `Calls, emails sent and client meetings in the last 30 days, by rep. ${meet}`;
+    const targets = [['today', TOV_GROUPS, sub], ['activity', TOV_GROUPS.slice(0, 1), act]];
+    for (const [n, groups, text] of targets) {
+      const el = document.getElementById('tov-' + n);
+      if (!el) continue;
+      document.getElementById('tov-sub-' + n).textContent = text;
+      el.innerHTML = tovTable(d, groups);
+      el.onclick = e => { const td = e.target.closest('td[data-tov-tab]'); if (td) tovGo(td.dataset.tovTab, td.dataset.tovRep); };
+    }
+  }
+
+  async function tovGo(tab, repId) {
+    const sel = document.getElementById('rep-select');
+    if (sel && sel.style.display !== 'none' && sel.value !== repId && Array.from(sel.options).some(o => o.value === repId)) {
+      sel.value = repId;
+      if (sel.onchange) await sel.onchange();
+    }
+    const t = document.querySelector(`.tab[data-tab="${tab}"]`);
+    if (t) { t.click(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  }
+
+  async function loadTeamOverview(fresh) {
+    try {
+      const r = await fetch('/api/sales-data?action=team_overview' + (fresh ? '&fresh=' + Date.now() : ''));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || j.error || ('HTTP ' + r.status));
+      teamOverview = j;
+      renderTeamOverview();
+    } catch (e) {
+      for (const n of ['today', 'activity']) {
+        const s = document.getElementById('tov-sub-' + n);
+        if (s) s.textContent = 'Could not load the team overview: ' + e.message;
+      }
+    }
+  }
+
+  // Tab names say whose numbers they show: the whole team, the signed-in rep,
+  // or the rep an admin picked.
+  function renderScopeLabels() {
+    const rep = salesData.rep || {};
+    const own = me && me.role === 'sales';
+    const who = rep.isAllReps ? 'Team' : own ? 'My' : (String(rep.name || '').split(' ')[0] + "'s");
+    for (const [tab, word] of [['pipeline', 'pipeline'], ['activity', 'activity'], ['goals', 'goals']]) {
+      const el = document.querySelector(`.tab[data-tab="${tab}"]`);
+      if (el) el.textContent = who + ' ' + word;
+    }
+    const scope = document.getElementById('act-scope');
+    if (scope) scope.textContent = rep.isAllReps
+      ? `Showing all ${rep.repCount || ''} reps added together. The table below breaks it down by rep.`
+      : `Showing ${rep.name || 'one rep'} only.`;
+  }
+
   function renderAll() {
     if (!salesData) return;
+    renderScopeLabels();
     document.getElementById('rep-sub').textContent = salesData.rep.name + ' · ' + salesData.rep.email;
     renderRepSelect();
     renderToday();
@@ -4261,6 +4389,7 @@
     const btn = document.getElementById('refresh-btn');
     btn.classList.add('spin');
     // fresh=1 busts the Vercel edge cache for a truly live pull
+    loadTeamOverview(true);
     const fresh = await fetchData(salesData?.rep?.ownerId, { fresh: true });
     if (fresh) { salesData = fresh; renderAll(); }
     btn.classList.remove('spin');
@@ -4292,6 +4421,7 @@
       try { renderAll(); } catch {}
       document.getElementById('updated-label').textContent = 'Updated ' + ago(cached.asOf) + ' · refreshing…';
     }
+    loadTeamOverview();
     const fresh = await fetchData(choice);
     if (fresh) { salesData = fresh; renderAll(); }
   })();
