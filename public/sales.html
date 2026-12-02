@@ -969,6 +969,7 @@
     ).join('');
     sel.style.display = '';
     sel.onchange = async () => {
+      try { localStorage.setItem('sd_rep_choice', sel.value); } catch {}
       // Instant paint from cache for the selected rep, then fresh fetch
       const cachedRep = sdCacheRead(sel.value);
       if (cachedRep) { salesData = cachedRep; try { renderAll(); } catch {} }
@@ -2332,7 +2333,8 @@
     }
     document.getElementById('email-threads-list').innerHTML = '<div class="loading">Loading emails…</div>';
     try {
-      const r = await fetch('/api/emails?days=30&limit=100');
+      const emailOwner = salesData?.rep?.ownerId ? `&ownerId=${encodeURIComponent(salesData.rep.ownerId)}` : '';
+      const r = await fetch('/api/emails?days=30&limit=100' + emailOwner);
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         document.getElementById('email-threads-list').innerHTML = `<div style="color:#791F1F">Error: ${j.error || r.status}</div>`;
@@ -4278,13 +4280,19 @@
   (async function init() {
     await fetchMe();
     // Instant paint from localStorage while the fresh fetch runs in background
-    const cached = sdCacheRead();
+    // Admins and managers come back to the rep (or whole team) they last
+    // picked. With no earlier choice the server shows the whole team.
+    let choice;
+    if (me && (me.role === 'admin' || me.role === 'manager')) {
+      try { choice = localStorage.getItem('sd_rep_choice') || undefined; } catch {}
+    }
+    const cached = sdCacheRead(choice);
     if (cached) {
       salesData = cached;
       try { renderAll(); } catch {}
       document.getElementById('updated-label').textContent = 'Updated ' + ago(cached.asOf) + ' · refreshing…';
     }
-    const fresh = await fetchData();
+    const fresh = await fetchData(choice);
     if (fresh) { salesData = fresh; renderAll(); }
   })();
 </script>

@@ -87,13 +87,18 @@ export default async function handler(req, res) {
   }
 
   // ----- LIST: thread summary (no body) -----
-  let ownerId;
+  // A rep sees their own threads. Admins and managers see the rep they
+  // picked, or every rep's threads when none (or the whole team) is picked.
+  let ownerFilter;
   if (user.role === 'sales') {
-    ownerId = EMAIL_TO_OWNER_ID[user.email];
-    if (!ownerId) return res.status(403).json({ error: 'email not mapped' });
+    const own = EMAIL_TO_OWNER_ID[user.email];
+    if (!own) return res.status(403).json({ error: 'email not mapped' });
+    ownerFilter = { propertyName: 'hubspot_owner_id', operator: 'EQ', value: own };
   } else {
     const requested = url.searchParams.get('ownerId');
-    ownerId = (requested && OWNER_ID_TO_NAME[requested]) ? requested : '80532547';
+    ownerFilter = (requested && OWNER_ID_TO_NAME[requested])
+      ? { propertyName: 'hubspot_owner_id', operator: 'EQ', value: requested }
+      : { propertyName: 'hubspot_owner_id', operator: 'IN', values: Object.keys(OWNER_ID_TO_NAME) };
   }
 
   const days = Math.min(parseInt(url.searchParams.get('days') || '30', 10), 90);
@@ -112,7 +117,7 @@ export default async function handler(req, res) {
   for (let page = 0; page < 5 && all.length < limit; page++) {
     const body = {
       filterGroups: [{ filters: [
-        { propertyName: 'hubspot_owner_id', operator: 'EQ', value: ownerId },
+        ownerFilter,
         { propertyName: 'hs_timestamp', operator: 'GTE', value: fromISO }
       ]}],
       properties: props,

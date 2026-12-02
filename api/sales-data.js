@@ -487,12 +487,12 @@ export default async function handler(req, res) {
     ownerId = EMAIL_TO_OWNER_ID[user.email];
     if (!ownerId) return res.status(403).json({ error: 'Your email is not mapped to a HubSpot owner' });
   } else {
-    // admin/manager — can pass ?ownerId; default to first rep
+    // admin/manager — can pass ?ownerId; with none, the whole team
     const url = new URL(req.url, `http://${req.headers.host || 'x'}`);
     const requested = url.searchParams.get('ownerId');
     ownerId = requested === ALL_REPS ? ALL_REPS
             : (requested && OWNER_ID_TO_NAME[requested]) ? requested
-            : '80532547';
+            : ALL_REPS;
   }
   // Whole-team view. Everything that is a sum (pipeline, activity counts, won
   // and lost, quota) adds up across the five reps. Everything that is about one
