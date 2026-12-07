@@ -922,6 +922,7 @@
     if (!r.ok) { location.href = '/login.html'; return; }
     me = await r.json();
     document.getElementById('rep-sub').textContent = me.email + ' · ' + me.role;
+    window.__meOwnerId = me.owner_id ? String(me.owner_id) : null;
     if (me.role === 'admin' || me.role === 'manager') {
       // Show rep selector once we know reps
     }
@@ -1907,7 +1908,6 @@
   }
 
   function renderGoals() {
-    loadRepGoals();
     const d = salesData;
     const q = d.quarter;
     const pctQ = q.quota > 0 ? Math.min(100, Math.round((q.closed / q.quota) * 100)) : 0;
@@ -2366,7 +2366,8 @@
       return `<th style="text-align:right">${c.label}${t}</th>`;
     }).join('');
     const rows = d.reps.map(r => {
-      const me = d.viewer_owner_id && r.owner_id === d.viewer_owner_id;
+      const mine = (window.__meOwnerId || null);
+      const me = mine && r.owner_id === mine;
       return `<tr style="${me ? 'background:#F1F6FD' : ''}"><td style="white-space:nowrap;font-weight:500">${rgEsc(r.name)}${me ? ' <span style="font-size:11px;color:#2D58A8;font-weight:400">you</span>' : ''}</td>${cols.map(c => cell(r, c, false)).join('')}</tr>`;
     }).join('');
     const total = `<tr style="border-top:1.5px solid rgba(0,0,0,0.25)"><td style="font-weight:600">Team total</td>${cols.map(c => cell(d.total, c, true)).join('')}</tr>`;
@@ -2409,6 +2410,7 @@
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.detail || j.error || ('HTTP ' + r.status));
       teamOverview = j;
+      try { localStorage.setItem('tov_v1', JSON.stringify(j)); } catch {}
       renderTeamOverview();
     } catch (e) {
       for (const n of ['today', 'activity']) {
@@ -2440,15 +2442,38 @@
     document.getElementById('rep-sub').textContent = salesData.rep.name + ' · ' + salesData.rep.email;
     renderRepSelect();
     renderToday();
-    // Fire the AI hero in parallel (non-blocking)
-    loadTodayAi();
     renderActivityWeekTiles();
     renderMyActivity();
     renderPipeline();
     renderGoals();
     renderRecent();
+    sideLoads();
+  }
+
+  // The slower panels each make their own trip to HubSpot. They used to all
+  // start with every render (twice on open: once for the saved copy, once
+  // for the fresh one), on top of the main load, and HubSpot answered
+  // "too many requests". Now they run once per rep, one after another.
+  let sideKey = null, sideAt = 0, repGoalsKey = null;
+  async function sideLoads(force) {
+    const key = salesData && salesData.rep && salesData.rep.ownerId;
+    if (!force && key === sideKey && Date.now() - sideAt < 120000) return;
+    sideKey = key; sideAt = Date.now();
+    repGoalsKey = null;
     renderTranscripts('recent-meetings', 5);
-    renderZoomMeetings('recent-zoom-meetings', 5);
+    const still = () => sideKey === key;
+    try { await loadTodayAi(); } catch {}
+    if (!still()) return;
+    try { await renderZoomMeetings('recent-zoom-meetings', 5); } catch {}
+    if (!still()) return;
+    if (document.querySelector('.tab.active')?.dataset.tab === 'goals') ensureRepGoals();
+  }
+  // The goals panel loads when its tab is opened, once per rep.
+  function ensureRepGoals() {
+    const key = salesData && salesData.rep && salesData.rep.ownerId;
+    if (repGoalsKey === key) return;
+    repGoalsKey = key;
+    loadRepGoals();
   }
 
   // -------- EMAILS TAB --------
@@ -4325,6 +4350,7 @@
       if (target === 'meeting-intel') loadMeetingIntel();
       if (target === 'buyer-intel') loadBuyerIntel();
       if (target === 'calls') loadCallPerformance();
+      if (target === 'goals') ensureRepGoals();
     };
   });
 
@@ -4389,9 +4415,9 @@
     const btn = document.getElementById('refresh-btn');
     btn.classList.add('spin');
     // fresh=1 busts the Vercel edge cache for a truly live pull
-    loadTeamOverview(true);
     const fresh = await fetchData(salesData?.rep?.ownerId, { fresh: true });
-    if (fresh) { salesData = fresh; renderAll(); }
+    if (fresh) { salesData = fresh; sideKey = null; renderAll(); }
+    await loadTeamOverview(true);
     btn.classList.remove('spin');
   };
 
@@ -4421,9 +4447,11 @@
       try { renderAll(); } catch {}
       document.getElementById('updated-label').textContent = 'Updated ' + ago(cached.asOf) + ' · refreshing…';
     }
-    loadTeamOverview();
+    try { const tov = JSON.parse(localStorage.getItem('tov_v1') || 'null'); if (tov && tov.reps) { teamOverview = tov; renderTeamOverview(); } } catch {}
+    const overview = loadTeamOverview();   // usually answered from cache, no HubSpot trip
     const fresh = await fetchData(choice);
     if (fresh) { salesData = fresh; renderAll(); }
+    await overview;
   })();
 </script>
 <script src="/feedback-button.js"></script>

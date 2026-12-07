@@ -11,6 +11,7 @@ import {
 import { fetchRepGoals } from '../lib/rep-goals.js';
 import { clientMeetingIds } from '../lib/client-meetings.js';
 import { fetchTeamOverview } from '../lib/team-overview.js';
+import { hsGate, MAX_RETRIES, retryDelay, cached } from '../lib/hs-limit.js';
 
 const DS_PIPELINE = '23928898';
 
@@ -24,6 +25,7 @@ const DS_SALES_OWNERS = new Set(['118972528', '84179396', '90988586', '30458491'
 // The whole-team selection. A sentinel rather than an empty ownerId, so that
 // "no rep chosen" and "every rep chosen" cannot be confused by any caller.
 const ALL_REPS = '__all__';
+const MAIN_CACHE = new Map();   // ownerId -> { t, payload }
 // Read from OWNER_ID_TO_NAME, not DS_SALES_OWNERS: that set is missing Cody
 // (80532547), so using it here would silently drop a rep from the team totals.
 const ALL_REP_IDS = () => Object.keys(OWNER_ID_TO_NAME);
@@ -119,13 +121,14 @@ const HOT_PROB_THRESHOLD = 0.85;  // Contract stage
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function hsSearch(token, objectType, body, attempt = 0) {
+  await hsGate();
   const r = await fetch(`https://api.hubapi.com/crm/v3/objects/${objectType}/search`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  if (r.status === 429 && attempt < 6) {
-    await sleep(Math.min(6000, 600 * Math.pow(1.5, attempt)) + Math.random() * 300);
+  if (r.status === 429 && attempt < MAX_RETRIES) {
+    await sleep(retryDelay(attempt));
     return hsSearch(token, objectType, body, attempt + 1);
   }
   if (!r.ok) {
@@ -490,9 +493,13 @@ export default async function handler(req, res) {
   // user, reps included, so each rep sees where they stand next to the team.
   if (new URL(req.url, `http://${req.headers.host || 'x'}`).searchParams.get('action') === 'team_overview') {
     try {
-      const report = await fetchTeamOverview(hsToken, ALL_REP_IDS(), OWNER_ID_TO_NAME, STAGE_PROBABILITY);
-      report.viewer_owner_id = EMAIL_TO_OWNER_ID[user.email] || null;
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      const report = await cached('team_overview', 5 * 60000,
+        () => fetchTeamOverview(hsToken, ALL_REP_IDS(), OWNER_ID_TO_NAME, STAGE_PROBABILITY));
+      // The same table for every signed-in user, so the edge may keep it:
+      // served instantly for 5 minutes, then refreshed in the background
+      // while the last copy is still shown. Sign-in is checked before the
+      // edge cache, in middleware.js.
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800');
       return res.status(200).json(report);
     } catch (e) {
       return res.status(502).json({ error: 'team_overview_failed', detail: String(e.message || e) });
@@ -523,7 +530,8 @@ export default async function handler(req, res) {
   if (new URL(req.url, `http://${req.headers.host || 'x'}`).searchParams.get('action') === 'rep_goals') {
     try {
       const ids = isAllReps ? ALL_REP_IDS() : [ownerId];
-      const report = await fetchRepGoals(hsToken, ids, OWNER_ID_TO_NAME);
+      const report = await cached('rep_goals:' + ids.join(','), 3 * 60000,
+        () => fetchRepGoals(hsToken, ids, OWNER_ID_TO_NAME));
       res.setHeader('Cache-Control', 'private, max-age=120');
       return res.status(200).json(report);
     } catch (e) {
@@ -1243,6 +1251,20 @@ export default async function handler(req, res) {
   const todayStart = startOfDayUTC(now);
   const todayEnd = endOfDayUTC(now);
   const weekEnd = endOfWeekUTC(now);
+  // The full load is ~40 HubSpot requests. If this instance built the same
+  // owner's numbers in the last 3 minutes, reuse them. Only who is looking
+  // differs, so that part is filled in per request. Refresh skips this.
+  const mainHit = MAIN_CACHE.get(ownerId);
+  if (mainHit && !urlObj.searchParams.get('fresh') && Date.now() - mainHit.t < 3 * 60000) {
+    res.setHeader('Cache-Control', 'private, max-age=180');
+    return res.status(200).json({ ...mainHit.payload,
+      rep: { ...mainHit.payload.rep, email: user.email, role: user.role },
+      available_reps: (user.role === 'admin' || user.role === 'manager')
+        ? [{ ownerId: ALL_REPS, name: 'All reps (team)' },
+           ...Object.entries(OWNER_ID_TO_NAME).map(([id, name]) => ({ ownerId: id, name }))]
+        : null });
+  }
+
   const { start: qStart, end: qEnd, name: qName } = quarterRange(now);
   const yStart = yearStart(now);
 
@@ -1684,7 +1706,7 @@ export default async function handler(req, res) {
   } else {
     res.setHeader('Cache-Control', 'no-store');
   }
-  return res.status(200).json({
+  const payload = {
     rep: { ownerId, name: ownerName, email: user.email, role: user.role, annualQuota,
            isAllReps, repCount: isAllReps ? ALL_REP_IDS().length : 1 },
     asOf: now.toISOString(),
@@ -1718,5 +1740,7 @@ export default async function handler(req, res) {
       ? [{ ownerId: ALL_REPS, name: 'All reps (team)' },
          ...Object.entries(OWNER_ID_TO_NAME).map(([id, name]) => ({ ownerId: id, name }))]
       : null
-  });
+  };
+  MAIN_CACHE.set(ownerId, { t: Date.now(), payload });
+  return res.status(200).json(payload);
 }

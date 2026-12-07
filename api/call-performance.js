@@ -9,6 +9,7 @@
 // decides whether to focus on one rep (the viewer, or the selected rep).
 
 import { verifyAuthCookie, EMAIL_TO_OWNER_ID, OWNER_ID_TO_NAME } from '../lib/auth.js';
+import { hsGate, MAX_RETRIES, retryDelay } from '../lib/hs-limit.js';
 
 export const config = { maxDuration: 60 };
 
@@ -64,13 +65,14 @@ const INTAKE_ITEMS = [
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function hsSearch(token, body, attempt = 0) {
+  await hsGate();
   const r = await fetch('https://api.hubapi.com/crm/v3/objects/meetings/search', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  if (r.status === 429 && attempt < 6) {
-    await sleep(Math.min(6000, 600 * Math.pow(1.5, attempt)) + Math.random() * 300);
+  if (r.status === 429 && attempt < MAX_RETRIES) {
+    await sleep(retryDelay(attempt));
     return hsSearch(token, body, attempt + 1);
   }
   if (!r.ok) throw new Error(`HubSpot meetings ${r.status}: ${(await r.text()).slice(0, 200)}`);
@@ -113,6 +115,7 @@ async function fetchPhoneCalls(token, sinceMs) {
         properties: ['hs_call_title', 'hs_call_direction', 'hs_call_duration', 'hs_call_disposition', 'hs_timestamp', 'hubspot_owner_id'],
         sorts: [{ propertyName: 'hs_timestamp', direction: 'DESCENDING' }] };
       if (after) body.after = after;
+      await hsGate();
       const r = await fetch('https://api.hubapi.com/crm/v3/objects/calls/search', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
