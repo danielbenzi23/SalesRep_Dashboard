@@ -72,6 +72,8 @@
   .cp .chips { display:flex; flex-wrap:wrap; gap:4px; }
   .cp .chip { font-size:10.5px; padding:1px 7px; border-radius:8px; background:#E3F2FB; color:#0F3B91; }
   .cp .chip.missing { background:#F1EFE8; color:#888780; text-decoration:line-through; }
+  .cp .fix-step { margin-top:10px; font-size:12px; color:#5F5E5A; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .cp .fix-step select { font:inherit; font-size:12px; padding:4px 8px; border-radius:8px; border:1px solid rgba(0,0,0,.18); background:#fff; margin-left:6px; }
   .cp .notes { font-size:12px; color:#444; white-space:pre-wrap; line-height:1.5; background:#F7F7F4; border-radius:8px; padding:10px 12px; margin:4px 0 8px; }
   .cp .loading { text-align:center; padding:40px; color:#888780; font-size:13px; }
   .cp .error { background:#FCEBEB; color:#791F1F; padding:10px 14px; border-radius:8px; margin-bottom:12px; font-size:13px; }
@@ -273,6 +275,25 @@
         it.classList.toggle('off', state.hidden.has(id));
         drawTrend();
       });
+      body.querySelectorAll('select[data-fix-step]').forEach(sel => sel.addEventListener('change', async () => {
+        const msg = sel.parentElement.parentElement.querySelector('.fix-msg');
+        const call = data.recent.find(c => String(c.id) === sel.dataset.fixStep);
+        sel.disabled = true; msg.textContent = 'Saving to HubSpot…';
+        try {
+          const r = await fetch('/api/call-performance?action=set_outcome', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ meeting_id: sel.dataset.fixStep, outcome: sel.value }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error === 'hubspot_update_failed' ? 'HubSpot refused the change (' + j.status + ')' : (j.error || 'HTTP ' + r.status));
+          if (call) call.outcome = sel.value;
+          const badge = sel.closest('tr').previousElementSibling.querySelector('.badge:not(.type)');
+          if (badge) { badge.className = 'badge ' + sel.value; badge.textContent = OUTCOME_LABEL[sel.value]; }
+          msg.textContent = '✓ Saved. Press Refresh to update the totals.';
+        } catch (e) {
+          if (call) sel.value = call.outcome;
+          msg.textContent = '⚠ Not saved: ' + e.message;
+        }
+        sel.disabled = false;
+      }));
       body.querySelectorAll('tr[data-call]').forEach(tr => tr.addEventListener('click', () => {
         const n = tr.nextElementSibling; if (n && n.classList.contains('notes-row')) n.style.display = n.style.display === 'none' ? '' : 'none';
       }));
@@ -404,6 +425,9 @@
           <div class="chips" style="margin:4px 0 6px">${items.map(it => `<span class="chip ${c.intake_covered.includes(it.id) ? '' : 'missing'}">${esc(it.label)}</span>`).join('')}</div>
           <div class="notes">${esc(c.coaching_notes || 'No coaching notes.')}</div>
           ${c.transcript_url ? `<a href="${esc(c.transcript_url)}" target="_blank" rel="noopener">Open transcript in Confluence</a>` : ''}
+          ${isRep ? '' : `<div class="fix-step"><label>Next step, if the score got it wrong:
+            <select data-fix-step="${c.id}">${Object.keys(OUTCOME_LABEL).map(o => `<option value="${o}" ${o === c.outcome ? 'selected' : ''}>${OUTCOME_LABEL[o]}</option>`).join('')}</select></label>
+            <span class="fix-msg" aria-live="polite"></span></div>`}
         </td></tr>`).join('')}</tbody></table>`;
     }
 

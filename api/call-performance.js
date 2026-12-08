@@ -224,6 +224,8 @@ function summarize(calls) {
   };
 }
 
+const NEXT_STEP_OUTCOMES = ['booked_on_call', 'attempted_on_call', 'asked_only', 'deferred_to_email', 'none'];
+
 export default async function handler(req, res) {
   try {
     const token = process.env.DASHBOARD_TOKEN;
@@ -233,9 +235,32 @@ export default async function handler(req, res) {
     const m = cookies.match(/(?:^|;\s*)auth=([^;]+)/);
     const user = m ? await verifyAuthCookie(m[1], token) : null;
     if (!user) return res.status(401).json({ error: 'Not authenticated' });
+    const url = new URL(req.url, `http://${req.headers.host || 'x'}`);
+
+    // A person corrects the next step the scorer chose (for example a meeting
+    // that was in fact booked on the call). Saved on the meeting in HubSpot, so
+    // every report that reads the property sees the correction.
+    if (req.method === 'POST' && url.searchParams.get('action') === 'set_outcome') {
+      if (user.role !== 'admin' && user.role !== 'manager') return res.status(403).json({ error: 'Only an admin or manager can change the next step.' });
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const id = String(body.meeting_id || '');
+      const outcome = String(body.outcome || '');
+      if (!/^\d+$/.test(id) || !NEXT_STEP_OUTCOMES.includes(outcome)) return res.status(400).json({ error: 'meeting_id and a valid outcome are required' });
+      await hsGate();
+      const r = await fetch(`https://api.hubapi.com/crm/v3/objects/meetings/${id}`, {
+        method: 'PATCH', headers: { Authorization: `Bearer ${hsToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ properties: { call_next_step_outcome: outcome } })
+      });
+      if (!r.ok) {
+        const detail = (await r.text()).slice(0, 300);
+        console.error('[call-performance] set_outcome', r.status, detail);
+        return res.status(502).json({ error: 'hubspot_update_failed', status: r.status, detail });
+      }
+      console.log(`[call-performance] ${user.email} set next step of meeting ${id} to ${outcome}`);
+      return res.status(200).json({ ok: true, meeting_id: id, outcome });
+    }
     if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
-    const url = new URL(req.url, `http://${req.headers.host || 'x'}`);
     const daysParam = url.searchParams.get('days') || '90';
     const days = daysParam === 'all' ? null : Math.max(7, Math.min(730, parseInt(daysParam, 10) || 90));
     const typeParam = url.searchParams.get('type');
