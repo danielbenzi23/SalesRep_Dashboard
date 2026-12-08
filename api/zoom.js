@@ -8,6 +8,7 @@
 // writes the score, coaching notes and transcript link onto them. So this
 // endpoint answers in the shape the page expects, from HubSpot.
 
+import { meetingUrls } from '../lib/meeting-links.js';
 import { verifyAuthCookie, EMAIL_TO_OWNER_ID, OWNER_ID_TO_NAME, OWNER_ID_TO_EMAIL } from '../lib/auth.js';
 
 export const config = { maxDuration: 30 };
@@ -125,7 +126,7 @@ export default async function handler(req, res) {
         // Shown as a plain note, not an error: most meetings simply are not scored.
         note: p.call_scored_at ? null : 'This meeting has not been scored yet, so there are no coaching notes for it.',
         transcript_url: /^https:\/\//.test(p.call_transcript_url || '') ? p.call_transcript_url : null,
-        hubspot_url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-47/${id}`
+        hubspot_url: (await meetingUrls(hsToken, [id]))[id] || null
       });
     }
 

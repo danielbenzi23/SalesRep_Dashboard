@@ -185,7 +185,7 @@
           <div class="panel-title"><span>Recent phone calls</span><span class="hint">${recent.length} shown · newest first</span></div>
           ${recent.length ? `<table><thead><tr><th>Date</th><th>Call</th><th>Rep</th><th>Direction</th><th>Outcome</th><th style="text-align:right">Length</th></tr></thead><tbody>
           ${recent.map(c => `<tr><td style="white-space:nowrap">${fmtDate(c.date)}</td>
-            <td><a href="${esc(c.hubspot_url)}" target="_blank" rel="noopener" style="color:#2D58A8;text-decoration:none">${esc(c.title)}</a></td>
+            <td>${c.hubspot_url ? `<a href="${esc(c.hubspot_url)}" target="_blank" rel="noopener" style="color:#2D58A8;text-decoration:none">${esc(c.title)}</a>` : esc(c.title)}</td>
             <td>${esc(c.rep)}</td><td>${esc(c.direction || '–')}</td><td>${esc(c.outcome || '–')}</td>
             <td style="text-align:right;white-space:nowrap">${c.minutes ? c.minutes + ' min' : '–'}</td></tr>`).join('')}
           </tbody></table>` : '<div class="loading">No phone calls logged in this period.</div>'}
@@ -393,7 +393,7 @@
         <tbody>${recent.map(c => `<tr data-call="${c.id}" style="cursor:pointer">
           <td style="white-space:nowrap">${fmtDate(c.date)}</td>
           <td><span class="dot" style="background:${colorFor(c.rep_id)}"></span>${esc(c.rep.split(' ')[0])}</td>
-          <td><a href="${esc(c.hubspot_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.title)}</a></td>
+          <td>${c.hubspot_url ? `<a href="${esc(c.hubspot_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open in HubSpot, on the record this call is logged on">${esc(c.title)}</a>` : esc(c.title)}</td>
           <td><span class="badge type">${TYPE_LABEL[c.call_type] || c.call_type}</span></td>
           <td class="num"><b style="color:${scoreColor(c.overall)}">${fmt(c.overall)}</b></td>
           <td><span class="bant-dots">${['budget', 'authority', 'need', 'timing'].map(k => `<span class="${c.bant_items[k] || 'not_asked'}" title="${k}: ${c.bant_items[k] || 'not asked'}">${k[0].toUpperCase()}</span>`).join('')}</span></td>

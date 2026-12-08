@@ -10,6 +10,7 @@
 
 import { verifyAuthCookie, EMAIL_TO_OWNER_ID, OWNER_ID_TO_NAME } from '../lib/auth.js';
 import { hsGate, MAX_RETRIES, retryDelay } from '../lib/hs-limit.js';
+import { meetingUrls, callUrls } from '../lib/meeting-links.js';
 
 export const config = { maxDuration: 60 };
 
@@ -127,7 +128,10 @@ async function fetchPhoneCalls(token, sinceMs) {
       if (!j.paging?.next?.after) break;
       after = j.paging.next.after;
     }
-    return summarizePhoneCalls(all);
+    const out = summarizePhoneCalls(all);
+    const links = await callUrls(token, out.recent.map(c => c.id));
+    for (const c of out.recent) c.hubspot_url = links[c.id] || null;
+    return out;
   } catch (e) {
     console.error('[call-performance] phone calls:', e.message);
     return null;   // the meeting view must still load
@@ -154,7 +158,7 @@ export function summarizePhoneCalls(all) {
     direction: c.hs_call_direction === 'INBOUND' ? 'Inbound' : c.hs_call_direction === 'OUTBOUND' ? 'Outbound' : '',
     minutes: Math.round(minutes(c) * 10) / 10,
     outcome: outcome(c),
-    hubspot_url: `https://app.hubspot.com/contacts/2675906/record/0-48/${c.id}`
+    hubspot_url: null   // filled in by fetchPhoneCalls: a call has no page of its own
   }));
   return { team: sum(all), reps, recent };
 }
@@ -308,8 +312,12 @@ export default async function handler(req, res) {
         intake_covered: String(c.call_intake_covered || '').split(';').filter(Boolean),
         coaching_notes: c.call_coaching_notes || '',
         transcript_url: c.call_transcript_url || null,
-        hubspot_url: `https://app.hubspot.com/contacts/2675906/record/0-47/${c.id}`
+        hubspot_url: null
       }));
+    // A meeting has no page of its own in HubSpot; link to the deal, company or
+    // contact it is logged on.
+    const links = await meetingUrls(hsToken, recent.map(c => c.id));
+    for (const c of recent) c.hubspot_url = links[c.id] || null;
 
     res.setHeader('Cache-Control', 'private, max-age=120');
     return res.status(200).json({

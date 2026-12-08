@@ -96,7 +96,7 @@ export default async function handler(req, res) {
       last_activity: p.notes_last_contacted || p.hs_lastmodifieddate || null,
       owner: OWNER_ID_TO_NAME[p.hubspot_owner_id] || null,
       lost_reason: p.closed_lost_reason || null,
-      hubspot_url: `https://app.hubspot.com/contacts/0/record/0-3/${d.id}`
+      hubspot_url: `https://app.hubspot.com/contacts/2675906/record/0-3/${d.id}`
     };
   })
   // Sort: open first (largest first), then won, then lost
