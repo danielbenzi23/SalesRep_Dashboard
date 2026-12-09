@@ -311,7 +311,9 @@ export default async function handler(req, res) {
           overall: round1(avg(rc.map(c => num(c.call_score_overall)).filter(v => v !== null))),
           bant: round1(avg(rc.map(c => num(c.call_bant_score)).filter(v => v !== null))),
           next_step: round1(avg(rc.map(c => num(c.call_next_step_score)).filter(v => v !== null))),
-          intake: round1(avg(rc.map(c => num(c.call_intake_score)).filter(v => v !== null)))
+          intake: round1(avg(rc.map(c => num(c.call_intake_score)).filter(v => v !== null))),
+          // how many of the rep's calls that week ended in each next step
+          outcomes: rc.reduce((o, c) => { const k = c.call_next_step_outcome || 'none'; o[k] = (o[k] || 0) + 1; return o; }, {})
         };
       }
       return row;

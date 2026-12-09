@@ -16,7 +16,7 @@
     { id: 'timing', label: 'Timing' }, { id: 'next_step', label: 'Next step' }, { id: 'intake', label: 'Intake' }
   ];
   const OUTCOME_LABEL = { booked_on_call: 'Booked on call', attempted_on_call: 'Attempted on call', asked_only: 'Asked only', deferred_to_email: 'Deferred to email', none: 'No next step' };
-  const OUTCOME_COLOR = { booked_on_call: '#0DA88C', attempted_on_call: '#1565C0', asked_only: '#ED9511', deferred_to_email: '#E07A5F', none: '#94A3B8' };
+  const OUTCOME_COLOR = { booked_on_call: '#0DA88C', attempted_on_call: '#1565C0', asked_only: '#ED9511', deferred_to_email: '#5C42C2', none: '#94A3B8' };
   const TYPE_LABEL = { discovery: 'Discovery', demo: 'Demo', follow_up: 'Follow-up', check_in: 'Check-in', other: 'Other' };
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = v => (v === null || v === undefined) ? '–' : Math.round(v);
@@ -68,6 +68,10 @@
   .cp .legend { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:#5F5E5A; margin:6px 0 2px; }
   .cp .legend .item { display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none; }
   .cp .legend .item.off { opacity:.35; }
+  .cp .legend.bars::before { content:'Reps included (click a name to leave it out):'; color:#64748B; }
+  .cp .legend.bars .swatch, .cp .legend.bars [data-rep="team"] { display:none; }
+  .cp .legend.bars .item { border:1px solid rgba(0,0,0,.15); border-radius:999px; padding:1px 9px; background:#fff; }
+  .cp .legend.bars .item.off { text-decoration:line-through; }
   .cp .legend .swatch { width:18px; height:3px; border-radius:2px; display:inline-block; }
   .cp .chips { display:flex; flex-wrap:wrap; gap:4px; }
   .cp .chip { font-size:10.5px; padding:1px 7px; border-radius:8px; background:#E3F2FB; color:#0F3B91; }
@@ -354,6 +358,9 @@
       const x = i => padL + (weeks.length === 1 ? (W - padL - padR) / 2 : i * (W - padL - padR) / (weeks.length - 1));
       const y = v => padT + (H - padT - padB) * (1 - v / 100);
       const metric = state.metric;
+      const lg = body.querySelector('[data-ctl="legend"]');
+      if (lg) lg.classList.toggle('bars', metric === 'next_step');
+      if (metric === 'next_step') return drawNextStepBars(host, weeks, rid);
       const series = [];
       for (const r of d.reps) {
         if (rid && r.id !== rid) continue;
@@ -392,6 +399,58 @@
           showTip(`<div style="font-weight:600;margin-bottom:4px">Week of ${new Date(weeks[i].week + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}</div>${rows}`, e.clientX, e.clientY);
         });
         rc.addEventListener('mouseleave', () => { xh.style.display = 'none'; hideTip(); });
+      });
+    }
+
+    // Next step by week: one bar per week, split by how the calls ended.
+    // Bar height = calls that week; each color = one next step. The legend
+    // above the bars and the hover box name every color, so nothing depends on
+    // telling the colors apart.
+    function drawNextStepBars(host, weeks, rid) {
+      const order = ['booked_on_call', 'attempted_on_call', 'asked_only', 'deferred_to_email', 'none'];
+      const rows = weeks.map(w => {
+        const c = {}; let total = 0;
+        for (const [id, r] of Object.entries(w.reps)) {
+          if (rid ? id !== rid : state.hidden.has(id)) continue;
+          for (const [k, n] of Object.entries(r.outcomes || {})) { const key = order.includes(k) ? k : 'none'; c[key] = (c[key] || 0) + n; total += n; }
+        }
+        return { week: w.week, c, total };
+      });
+      const max = Math.max(1, ...rows.map(r => r.total));
+      const top = max <= 4 ? 4 : Math.ceil(max / 4) * 4;
+      const W = Math.max(640, host.clientWidth || 900), H = 300, padL = 40, padR = 16, padT = 20, padB = 40;
+      const slot = (W - padL - padR) / rows.length, bw = Math.min(46, slot * 0.62);
+      const x = i => padL + slot * i + (slot - bw) / 2;
+      const y = v => padT + (H - padT - padB) * (1 - v / top);
+      const wk = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+      const grid = [0, 1, 2, 3, 4].map(k => top * k / 4).map(v => `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(100,116,139,.15)"/><text x="${padL - 6}" y="${y(v) + 4}" font-size="10" fill="#94A3B8" text-anchor="end">${v}</text>`).join('');
+      const step = Math.ceil(rows.length / 12);
+      const bars = rows.map((r, i) => {
+        let acc = 0, out = '';
+        const present = order.filter(k => r.c[k]);
+        present.forEach((k, j) => {
+          const y1 = y(acc + r.c[k]), y0 = y(acc); acc += r.c[k];
+          const gap = j < present.length - 1 ? 2 : 0;           // 2px of surface between segments
+          const h = Math.max(1, y0 - y1 - gap), yy = y1 + gap, rr = j === present.length - 1 ? Math.min(4, h) : 0;
+          out += rr
+            ? `<path d="M${x(i)} ${yy + h}V${yy + rr}a${rr} ${rr} 0 0 1 ${rr} ${-rr}H${x(i) + bw - rr}a${rr} ${rr} 0 0 1 ${rr} ${rr}V${yy + h}Z" fill="${OUTCOME_COLOR[k]}"/>`
+            : `<rect x="${x(i)}" y="${yy}" width="${bw}" height="${h}" fill="${OUTCOME_COLOR[k]}"/>`;
+        });
+        const label = r.total ? `<text x="${x(i) + bw / 2}" y="${y(r.total) - 5}" font-size="10.5" font-weight="600" fill="#334155" text-anchor="middle">${r.total}</text>` : '';
+        const tick = i % step === 0 || i === rows.length - 1 ? `<text x="${x(i) + bw / 2}" y="${H - padB + 16}" font-size="10" fill="#94A3B8" text-anchor="middle">${wk(r.week)}</text>` : '';
+        return out + label + tick + `<rect data-i="${i}" x="${padL + slot * i}" y="${padT}" width="${slot}" height="${H - padT - padB}" fill="transparent"/>`;
+      }).join('');
+      const legend = `<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:#334155;margin:0 0 6px ${padL}px">${order.map(k => `<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${OUTCOME_COLOR[k]};margin-right:5px;vertical-align:-1px"></span>${OUTCOME_LABEL[k]}</span>`).join('')}<span style="color:#64748B">Bar height = scored calls that week</span></div>`;
+      host.innerHTML = rows.some(r => r.total)
+        ? `${legend}<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block" role="img" aria-label="Calls per week, split by next step">${grid}${bars}</svg>`
+        : '<div class="loading">No scored calls for this selection.</div>';
+      host.querySelectorAll('rect[data-i]').forEach(rc => {
+        rc.addEventListener('mousemove', e => {
+          const r = rows[+rc.dataset.i];
+          const lines = order.filter(k => r.c[k]).map(k => `<div><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${OUTCOME_COLOR[k]};margin-right:6px"></span>${OUTCOME_LABEL[k]}: <b>${r.c[k]}</b> <span style="opacity:.7">(${Math.round(r.c[k] / r.total * 100)}%)</span></div>`).join('');
+          showTip(`<div style="font-weight:600;margin-bottom:4px">Week of ${wk(r.week)} · ${r.total} call${r.total === 1 ? '' : 's'}</div>${lines || 'No scored calls'}`, e.clientX, e.clientY);
+        });
+        rc.addEventListener('mouseleave', hideTip);
       });
     }
 
