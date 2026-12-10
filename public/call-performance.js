@@ -369,7 +369,7 @@
       const rid = focusRep();
       const weeks = d.trend;
       if (!weeks.length) { host.innerHTML = '<div class="loading">No weekly data.</div>'; return; }
-      const W = Math.max(640, host.clientWidth || 900), H = 300, padL = 40, padR = 110, padT = 14, padB = 40;
+      const W = Math.max(640, host.clientWidth || 900), H = 300, padL = 40, padR = 170, padT = 14, padB = 40;
       const x = i => padL + (weeks.length === 1 ? (W - padL - padR) / 2 : i * (W - padL - padR) / (weeks.length - 1));
       const y = v => padT + (H - padT - padB) * (1 - v / 100);
       const metric = state.metric;
@@ -393,6 +393,7 @@
       const grid = [0, 25, 50, 75, 100].map(v => `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(100,116,139,.15)"/><text x="${padL - 6}" y="${y(v) + 4}" font-size="10" fill="#94A3B8" text-anchor="end">${v}</text>`).join('');
       const step = Math.ceil(weeks.length / 10);
       const xl = weeks.map((w, i) => i % step === 0 || i === weeks.length - 1 ? `<text x="${x(i)}" y="${H - padB + 16}" font-size="10" fill="#94A3B8" text-anchor="middle">${new Date(w.week + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}</text>` : '').join('');
+      const ends = [];
       const paths = series.map(s => {
         const segs = []; let cur = [];
         for (const p of s.pts) { if (p.v === null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(p); }
@@ -400,14 +401,28 @@
         const dPath = segs.map(seg => seg.map((p, k) => (k ? 'L' : 'M') + x(p.i) + ' ' + y(p.v)).join(' ')).join(' ');
         const singles = segs.filter(seg => seg.length === 1).map(seg => `<circle cx="${x(seg[0].i)}" cy="${y(seg[0].v)}" r="4" fill="${s.color}"/>`).join('');
         const last = [...s.pts].reverse().find(p => p.v !== null);
-        const label = last ? `<text x="${x(last.i) + 6}" y="${y(last.v) + 4}" font-size="10.5" fill="#334155" font-weight="600">${esc(s.name)}</text>` : '';
+        // The name goes in the right margin (placed below, so names never sit on
+        // top of each other); the line itself just gets a dot where it ends.
+        const label = last ? `<circle cx="${x(last.i)}" cy="${y(last.v)}" r="3.5" fill="${s.color}" stroke="#fff" stroke-width="1.5"/>` : '';
+        if (last) ends.push({ s, last, y: y(last.v) });
         return `<path d="${dPath}" fill="none" stroke="${s.color}" stroke-width="${s.width}" stroke-dasharray="${s.dash}" stroke-linejoin="round" stroke-linecap="round" opacity="${s.id === 'team' ? 0.9 : 0.95}"/>${singles}${label}`;
+      }).join('');
+      // Stack the names top to bottom in the order the lines end, at least one
+      // text line apart, then pull the stack back up if it ran past the bottom.
+      const GAP = 15, lx = W - padR + 12;
+      ends.sort((a, b) => a.y - b.y);
+      ends.forEach((e, k) => { e.ly = k ? Math.max(e.y, ends[k - 1].ly + GAP) : Math.max(e.y, padT + 4); });
+      for (let k = ends.length - 1; k >= 0; k--) ends[k].ly = Math.min(ends[k].ly, (k === ends.length - 1 ? H - padB : ends[k + 1].ly - GAP));
+      const endLabels = ends.map(e => {
+        const atEdge = e.last.i === weeks.length - 1;
+        const lead = atEdge ? `<line x1="${x(e.last.i) + 4}" y1="${e.y}" x2="${lx - 4}" y2="${e.ly}" stroke="${e.s.color}" stroke-width="1" opacity=".6"/>` : '';
+        return `${lead}<circle cx="${lx + 3}" cy="${e.ly}" r="4" fill="${e.s.color}"/><text x="${lx + 12}" y="${e.ly + 4}" font-size="10.5" fill="#334155" font-weight="600">${esc(e.s.name)} <tspan font-weight="400" fill="#64748B">${fmt(e.last.v)}${atEdge ? '' : ' (last)'}</tspan></text>`;
       }).join('');
       const bw = (W - padL - padR) / Math.max(1, weeks.length - 1);
       const hover = weeks.map((w, i) => `<rect data-i="${i}" x="${x(i) - bw / 2}" y="${padT}" width="${bw}" height="${H - padT - padB}" fill="transparent"/>`).join('');
       host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block">
         ${grid}<line data-xh x1="0" x2="0" y1="${padT}" y2="${H - padB}" stroke="#94A3B8" stroke-dasharray="3 3" style="display:none"/>
-        ${paths}${xl}${hover}
+        ${paths}${endLabels}${xl}${hover}
       </svg>`;
       const svg = host.querySelector('svg'), xh = svg.querySelector('[data-xh]');
       svg.querySelectorAll('rect[data-i]').forEach(rc => {
