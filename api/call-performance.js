@@ -11,6 +11,7 @@
 import { verifyAuthCookie, EMAIL_TO_OWNER_ID, OWNER_ID_TO_NAME } from '../lib/auth.js';
 import { hsGate, MAX_RETRIES, retryDelay } from '../lib/hs-limit.js';
 import { meetingUrls, callUrls } from '../lib/meeting-links.js';
+import { bantByDeal } from '../lib/bant-deals.js';
 
 export const config = { maxDuration: 60 };
 
@@ -260,6 +261,22 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, meeting_id: id, outcome });
     }
     if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+
+    // BANT per deal, over the deal's whole life (see lib/bant-deals.js). It reads
+    // every scored call ever, not the page's date window, so it is its own request.
+    if (url.searchParams.get('action') === 'bant') {
+      try {
+        const scored = (await fetchScoredMeetings(hsToken, null))
+          .map(c => ({ ...c, rep_id: String(c.call_rep_owner_id || c.hubspot_owner_id || '') }))
+          .filter(c => REPS.includes(c.rep_id));
+        const out = await bantByDeal(hsToken, scored, REPS);
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.status(200).json({ generated_at: new Date().toISOString(), rep_names: OWNER_ID_TO_NAME, ...out });
+      } catch (e) {
+        console.error('[call-performance] bant', e.message);
+        return res.status(502).json({ error: 'hubspot_failed', detail: e.message });
+      }
+    }
 
     const daysParam = url.searchParams.get('days') || '90';
     const days = daysParam === 'all' ? null : Math.max(7, Math.min(730, parseInt(daysParam, 10) || 90));

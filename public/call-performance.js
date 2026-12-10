@@ -79,6 +79,21 @@
   .cp .fix-step { margin-top:10px; font-size:12px; color:#5F5E5A; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .cp .fix-step select { font:inherit; font-size:12px; padding:4px 8px; border-radius:8px; border:1px solid rgba(0,0,0,.18); background:#fff; margin-left:6px; }
   .cp .notes { font-size:12px; color:#444; white-space:pre-wrap; line-height:1.5; background:#F7F7F4; border-radius:8px; padding:10px 12px; margin:4px 0 8px; }
+  .cp .bd-top { display:flex; gap:10px 16px; align-items:center; flex-wrap:wrap; font-size:12.5px; color:#5F5E5A; margin:4px 0 12px; }
+  .cp .bd-top select { font:inherit; font-size:12.5px; padding:4px 8px; border-radius:8px; border:1px solid rgba(0,0,0,.18); background:#fff; margin-left:6px; }
+  .cp .bd-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
+  .cp .bd-rep { border:1px solid rgba(21,101,192,.16); border-radius:12px; padding:12px 14px; background:#fff; min-width:0; }
+  .cp .bd-who { display:flex; justify-content:space-between; gap:8px; align-items:baseline; font-weight:600; font-size:13.5px; margin-bottom:8px; }
+  .cp .bd-who span.n { font-weight:400; font-size:12px; color:#64748B; }
+  .cp .bd-row { display:grid; grid-template-columns:70px 1fr 42px; gap:8px; align-items:center; font-size:12.5px; margin:6px 0; }
+  .cp .bd-track { height:12px; background:#EDF2FA; border-radius:6px; overflow:hidden; }
+  .cp .bd-fill { height:100%; background:#1565C0; border-radius:6px; }
+  .cp .bd-row b { text-align:right; font-variant-numeric:tabular-nums; }
+  .cp .bd-sub { font-size:11.5px; color:#64748B; margin-top:8px; line-height:1.5; }
+  .cp .bd-rep details { margin-top:8px; font-size:12px; }
+  .cp .bd-rep summary { cursor:pointer; color:#0F3B91; }
+  .cp .bd-rep ul { margin:6px 0 0; padding-left:16px; line-height:1.6; }
+  .cp .bd-note { font-size:11.5px; color:#64748B; margin-top:12px; line-height:1.55; max-width:90ch; }
   .cp .loading { text-align:center; padding:40px; color:#888780; font-size:13px; }
   .cp .error { background:#FCEBEB; color:#791F1F; padding:10px 14px; border-radius:8px; margin-bottom:12px; font-size:13px; }
   .cp svg text { font-family:inherit; }
@@ -237,7 +252,7 @@
 
         <div class="section panel">
           <div class="panel-title">
-            <span>Trend by week</span>
+            <span data-ctl="trend-title">Trend by week</span>
             <div class="seg" data-ctl="metric">
               ${['overall', 'bant', 'next_step', 'intake'].map(m => `<button data-metric="${m}" class="${state.metric === m ? 'on' : ''}">${{ overall: 'Overall', bant: 'BANT', next_step: 'Next step', intake: 'Intake' }[m]}</button>`).join('')}
             </div>
@@ -359,7 +374,10 @@
       const y = v => padT + (H - padT - padB) * (1 - v / 100);
       const metric = state.metric;
       const lg = body.querySelector('[data-ctl="legend"]');
-      if (lg) lg.classList.toggle('bars', metric === 'next_step');
+      if (lg) { lg.classList.toggle('bars', metric === 'next_step'); lg.style.display = metric === 'bant' ? 'none' : ''; }
+      const tt = body.querySelector('[data-ctl="trend-title"]');
+      if (tt) tt.textContent = metric === 'bant' ? 'BANT by deal, per quarter' : 'Trend by week';
+      if (metric === 'bant') return drawBantDeals(host, rid);
       if (metric === 'next_step') return drawNextStepBars(host, weeks, rid);
       const series = [];
       for (const r of d.reps) {
@@ -403,6 +421,51 @@
     }
 
     // Next step by week: one bar per week, split by how the calls ended.
+    // BANT graded on the deal, per quarter (rules in lib/bant-deals.js). Loaded
+    // once, on first use: it reads every scored call, not the page's date window.
+    let bant = null, bantQuarter = null;
+    function drawBantDeals(host, rid) {
+      if (!bant) {
+        host.innerHTML = '<div class="loading">Reading every scored call and its deal…</div>';
+        bant = fetch('/api/call-performance?action=bant', { credentials: 'same-origin' })
+          .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || j.error || 'HTTP ' + r.status); return j; })
+          .then(j => { bant = j; if (state.metric === 'bant') drawTrend(); })
+          .catch(e => { bant = null; if (state.metric === 'bant') host.innerHTML = `<div class="error">⚠ BANT by deal could not be loaded: ${esc(e.message)}</div>`; });
+        return;
+      }
+      if (typeof bant.then === 'function') return;   // still loading
+      const ITEMS = [['budget', 'Budget'], ['authority', 'Authority'], ['need', 'Need'], ['timing', 'Timing']];
+      const quarters = Array.from(new Set([bant.current_quarter, ...bant.deals.filter(x => x.quarter).map(x => x.quarter)])).sort().reverse();
+      if (!quarters.includes(bantQuarter)) bantQuarter = bant.current_quarter;
+      const qLabel = q => q.slice(5) + ' ' + q.slice(0, 4);
+      const card = (name, deals, color) => {
+        const graded = deals.filter(x => x.state === 'graded' && x.quarter === bantQuarter);
+        const early = deals.filter(x => x.state === 'early');
+        const rows = ITEMS.map(([k, label]) => {
+          const cov = graded.filter(x => x.items[k] === 'covered').length, part = graded.filter(x => x.items[k] === 'partly').length;
+          const pct = graded.length ? Math.round((cov + part / 2) / graded.length * 100) : null;
+          const tip = `${label}: ${cov} covered, ${part} partly, ${graded.length - cov - part} missing, of ${graded.length} deals`;
+          return `<div class="bd-row" title="${tip}"><span>${label}</span><div class="bd-track"><div class="bd-fill" style="width:${pct || 0}%"></div></div><b>${pct === null ? '–' : pct + '%'}</b></div>`;
+        }).join('');
+        const gaps = graded.map(x => ({ x, miss: ITEMS.filter(([k]) => x.items[k] !== 'covered').map(([k, label]) => label + (x.items[k] === 'partly' ? ' (partly)' : '')) })).filter(g => g.miss.length);
+        return `<div class="bd-rep">
+          <div class="bd-who"><span>${color ? `<span class="dot" style="background:${color}"></span>` : ''}${esc(name)}</span><span class="n">${graded.length} deal${graded.length === 1 ? '' : 's'} past Discovery</span></div>
+          ${graded.length ? rows : '<div class="bd-sub">No deal left Discovery in this quarter, so nothing is graded.</div>'}
+          <div class="bd-sub">Still in Discovery, credit only (${early.length} deal${early.length === 1 ? '' : 's'}): ${ITEMS.map(([k, label]) => `${label} ${early.filter(x => x.items[k] === 'covered').length}`).join(' · ')}</div>
+          ${gaps.length ? `<details><summary>${gaps.length} past Discovery with something missing</summary><ul>${gaps.map(g => `<li><a href="${esc(g.x.url)}" target="_blank" rel="noopener">${esc(g.x.name)}</a> (${esc(g.x.stage)}): ${esc(g.miss.join(', '))}</li>`).join('')}</ul></details>` : ''}
+        </div>`;
+      };
+      const repIds = Object.keys(REP_COLORS).filter(id => bant.deals.some(x => x.rep_id === id) && (!rid || id === rid));
+      const cards = (rid ? '' : card('Team', bant.deals, '')) + repIds.map(id => card(bant.rep_names[id] || id, bant.deals.filter(x => x.rep_id === id), colorFor(id))).join('');
+      const lo = bant.left_out;
+      host.innerHTML = `
+        <div class="bd-top"><label>Quarter the deal left Discovery<select data-bd-q>${quarters.map(q => `<option value="${q}" ${q === bantQuarter ? 'selected' : ''}>${qLabel(q)}</option>`).join('')}</select></label>
+          <span>Each bar: share of those deals where the item was covered on any scored call. Partly covered counts half.</span></div>
+        <div class="bd-grid">${cards || '<div class="loading">No scored call is attached to a deal yet.</div>'}</div>
+        <div class="bd-note">Graded once a deal reaches Quote or later. Deals still in Qualify or Discovery only earn credit. Not counted: ${lo.calls_without_deal} scored call${lo.calls_without_deal === 1 ? '' : 's'} not attached to a deal, ${lo.lost_in_discovery} deal${lo.lost_in_discovery === 1 ? '' : 's'} lost before leaving Discovery, ${lo.other_pipeline} outside the DS pipeline. This view ignores the date range and call type chosen above.</div>`;
+      host.querySelector('[data-bd-q]').addEventListener('change', e => { bantQuarter = e.target.value; drawTrend(); });
+    }
+
     // Bar height = calls that week; each color = one next step. The legend
     // above the bars and the hover box name every color, so nothing depends on
     // telling the colors apart.
