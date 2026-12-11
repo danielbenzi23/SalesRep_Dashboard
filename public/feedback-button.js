@@ -24,7 +24,7 @@
 
   // CONFIRM THIS: the intake app's production domain. The only line to change
   // if that domain is different.
-  var FEEDBACK_BASE = 'https://ds-sales-intake.vercel.app';
+  var FEEDBACK_BASE = 'https://intake.degreesight.com';
 
   // Which page the person is on, in words a human would use in a bug report.
   function pageName() {

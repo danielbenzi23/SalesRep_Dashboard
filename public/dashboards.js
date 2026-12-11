@@ -8,8 +8,8 @@
 // The attribute names the dashboard the page belongs to.
 (function () {
   var DS_DASHBOARDS = [
-    { id: 'sales',  label: 'Sales',  url: 'https://sales-rep-dashboard-psi.vercel.app/sales.html' },
-    { id: 'revops', label: 'RevOps', url: 'https://degree-sight-rev-ops-dashboard-v2.vercel.app/' }
+    { id: 'sales',  label: 'Sales',  url: 'https://dashboards.degreesight.com/sales.html' },
+    { id: 'revops', label: 'RevOps', url: 'https://dashboards.degreesight.com/' }
   ];
   window.DS_DASHBOARDS = DS_DASHBOARDS;
 

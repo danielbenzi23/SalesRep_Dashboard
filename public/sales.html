@@ -1842,7 +1842,7 @@
 
 
   // ===== Rep activity goals (Drew): new deals per week, open deals, Quote or later =====
-  const RG_INTAKE = 'https://ds-sales-intake.vercel.app';
+  const RG_INTAKE = 'https://intake.degreesight.com';
   const rgEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const rgYesNo = met => met
     ? '<span style="display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:10px;background:#E1F5EE;color:#0F6E56">✓ Yes</span>'
@@ -2025,7 +2025,7 @@
   // Link to the deal's page in the sales intake app (discovery, intake, pricing,
   // proposal). The app is addressed by HubSpot deal id; a signed-in rep opening
   // a bare /<deal id> link is issued their token there.
-  const INTAKE_BASE = 'https://ds-sales-intake.vercel.app';
+  const INTAKE_BASE = 'https://intake.degreesight.com';
   function intakeLink(id) {
     const dealId = String(id == null ? '' : id).replace(/[^0-9]/g, '');
     if (!dealId) return '';
