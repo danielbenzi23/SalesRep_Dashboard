@@ -15,7 +15,7 @@ import {
   getBuyerAttribute
 } from '../lib/starbridge.js';
 
-export const config = { maxDuration: 60 };
+export const config = { maxDuration: 300 };
 
 // ---------- Google Drive client (service account, zero deps) ----------
 // Env: GOOGLE_SA_EMAIL, GOOGLE_SA_PRIVATE_KEY (keep \n escapes), DRIVE_FOLDER_ID
@@ -698,13 +698,41 @@ function compactSignalRow(row) {
   return out;
 }
 
+// Chunks run in parallel with a time limit each: one after the other they passed the
+// function limit, the plan was never saved, and every ping started again from zero.
+// Buyers in a failed chunk are returned in failed_ids, so they are not dropped as "no need stated".
+const TRIAGE_CHUNK = 15;
+const TRIAGE_PARALLEL = 8;
+const TRIAGE_TIMEOUT_MS = 45000;
 async function triageWeeklySignals(buyers) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY not set');
-  const result = {};
-  const CHUNK = 40;
-  for (let i = 0; i < buyers.length; i += CHUNK) {
-    const chunk = buyers.slice(i, i + CHUNK).map(b => ({
+  const chunks = [];
+  for (let i = 0; i < buyers.length; i += TRIAGE_CHUNK) chunks.push(buyers.slice(i, i + TRIAGE_CHUNK));
+  const graded = {};
+  const failed_ids = new Set();
+  const errors = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < chunks.length) {
+      const group = chunks[next++];
+      try {
+        Object.assign(graded, await triageChunk(apiKey, group));
+        for (const b of group) if (!graded[String(b.buyerId)]) failed_ids.add(String(b.buyerId));
+      } catch (e) {
+        errors.push(e.message);
+        for (const b of group) failed_ids.add(String(b.buyerId));
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TRIAGE_PARALLEL, chunks.length) }, worker));
+  if (chunks.length && errors.length === chunks.length) throw new Error(errors[0]);
+  if (errors.length) console.error('[weekly triage] chunks failed', `${errors.length}/${chunks.length}`, errors[0]);
+  return { graded, failed_ids };
+}
+
+async function triageChunk(apiKey, buyers) {
+    const chunk = buyers.map(b => ({
       buyerId: String(b.buyerId),
       institution: b.name,
       signals: b.signals.slice(0, 8).map((s, idx) => ({ i: idx, type: s.type, bridge: s.bridge, ...compactSignalRow(s.row) }))
@@ -733,6 +761,7 @@ DATA:
 ${JSON.stringify(chunk)}`;
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      signal: AbortSignal.timeout(TRIAGE_TIMEOUT_MS),
       headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'claude-haiku-4-5', max_tokens: 6000, messages: [{ role: 'user', content: prompt }] })
     });
@@ -742,9 +771,7 @@ ${JSON.stringify(chunk)}`;
     const s = txt.indexOf('{'), e2 = txt.lastIndexOf('}');
     if (s < 0 || e2 <= s) throw new Error('Claude triage did not return JSON');
     const parsed = JSON.parse(txt.slice(s, e2 + 1).replace(/,(\s*[\}\]])/g, '$1'));
-    Object.assign(result, parsed.buyers || {});
-  }
-  return result;
+    return parsed.buyers || {};
 }
 
 export default async function handler(req, res) {
@@ -966,7 +993,8 @@ Return VALID JSON only: {"subject": "...", "body": "..."}`;
         // Buyers whose best signal is 0 or 1 are dropped from the top list.
         let triage = {};
         let triage_error = null;
-        try { triage = await triageWeeklySignals(Object.values(byBuyer)); }
+        let triageFailed = new Set();
+        try { const t0 = await triageWeeklySignals(Object.values(byBuyer)); triage = t0.graded; triageFailed = t0.failed_ids; }
         catch (e) { triage_error = e.message; console.error('[weekly triage]', e.message); }
         const LEGACY_STRONG = new Set(['RFP', 'Purchase', 'Meeting']);
         for (const b of Object.values(byBuyer)) {
@@ -991,7 +1019,7 @@ Return VALID JSON only: {"subject": "...", "body": "..."}`;
             if (rel > bestRel) { bestRel = rel; best = sig; }
           }
           b.max_relevance = Math.max(0, bestRel);
-          b.triage_verdict = tr?.verdict || (triage_error ? 'untriaged' : 'drop');
+          b.triage_verdict = tr?.verdict || (triage_error || triageFailed.has(String(b.buyerId)) ? 'untriaged' : 'drop');
           b.triage_reason = tr?.reason || null;
           b.top_signal = best ? { type: best.type, name: best.name, bridge: best.bridge, relevance: best.relevance } : null;
           // keep the plan payload small: drop raw rows, keep graded summaries
